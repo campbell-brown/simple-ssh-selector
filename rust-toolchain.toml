@@ -1,0 +1,5 @@
+# CI and local builds use this exact Rust version, so new compiler and clippy checks appear only when it is changed here.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

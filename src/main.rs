@@ -28,10 +28,7 @@ fn run() -> Result<ExitCode, Box<dyn Error>> {
         return Err(format!("no hosts found in {}", config_path.display()).into());
     }
     let history_path = history::default_path();
-    let recent = history_path
-        .as_deref()
-        .map(load_history)
-        .unwrap_or_default();
+    let recent = history_path.as_deref().map_or_default(load_history);
     let hosts = history::order_by_recent(hosts, &recent);
 
     let Some(chosen) = picker::pick(&hosts)? else {

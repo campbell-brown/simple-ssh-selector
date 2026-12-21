@@ -23,8 +23,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # The GitHub runners come with rustup, so no third-party action is needed.
+      # With no arguments, rustup installs the version and components in rust-toolchain.toml.
       - name: Install Rust
-        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+        run: rustup toolchain install
       - name: Read Rust version
         id: rust
         run: echo "version=$(rustc --version | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"

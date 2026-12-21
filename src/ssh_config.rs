@@ -33,17 +33,12 @@ impl Host {
             Some(host_name) => host_name.replace("%h", &self.alias),
             None => self.alias.clone(),
         };
-        let user = self
-            .user
-            .as_ref()
-            .map(|user| format!("{user}@"))
-            .unwrap_or_default();
+        let user = self.user.as_ref().map_or_default(|user| format!("{user}@"));
         let port = self
             .port
             .as_ref()
             .filter(|port| port.as_str() != DEFAULT_SSH_PORT)
-            .map(|port| format!(":{port}"))
-            .unwrap_or_default();
+            .map_or_default(|port| format!(":{port}"));
         format!("{user}{host_name}{port}")
     }
 }
@@ -159,8 +154,7 @@ fn parse_blocks(text: &str, context: &FileContext) -> Vec<Block> {
             "include" => {
                 let current_conditions = blocks
                     .last()
-                    .map(|block| block.conditions.clone())
-                    .unwrap_or_default();
+                    .map_or_default(|block| block.conditions.clone());
                 blocks.extend(include_blocks(
                     &directive.value,
                     context,
@@ -560,7 +554,7 @@ mod tests {
     #[test]
     fn proxy_jump_none_means_no_jump() {
         let text = "Host bastion\n  ProxyJump none\nHost *\n  ProxyJump bastion\n";
-        assert!(hosts_from(text)[0].jumps.is_empty());
+        assert_eq!(hosts_from(text)[0].jumps, Vec::<String>::new());
     }
 
     #[test]
@@ -624,7 +618,7 @@ mod tests {
     fn first_of_proxy_command_and_proxy_jump_wins() {
         let text = "Host ssm\n  ProxyCommand aws ssm start-session\nHost *\n  ProxyJump bastion\n";
         let hosts = hosts_from(text);
-        assert!(hosts[0].jumps.is_empty());
+        assert_eq!(hosts[0].jumps, Vec::<String>::new());
     }
 
     #[test]

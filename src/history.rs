@@ -110,6 +110,6 @@ mod tests {
     #[test]
     fn missing_file_is_empty_history() {
         let path = std::env::temp_dir().join("sss-history-does-not-exist");
-        assert!(load(&path).unwrap().is_empty());
+        assert_eq!(load(&path).unwrap(), Vec::<String>::new());
     }
 }
