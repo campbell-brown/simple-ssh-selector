@@ -6,6 +6,7 @@ description = "Pick a host from ~/.ssh/config and run ssh for it"
 license = "MIT"
 
 [dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
 crossterm = "0.29.0"
 dirs = "7.0.0"
 nucleo-matcher = "0.3.1"

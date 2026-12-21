@@ -25,7 +25,7 @@ Type to filter the list, then press Enter.
 You need a recent stable version of Rust.
 Clone this repository, then run this in its folder:
 
-```sh
+```bash
 cargo install --path .
 ```
 
@@ -33,7 +33,7 @@ cargo install --path .
 
 Start sss from your terminal:
 
-```sh
+```bash
 sss
 ```
 
@@ -50,6 +50,8 @@ The bottom line shows how many hosts match, out of all your hosts.
 | Ctrl+W | Delete a word. |
 | Ctrl+U | Clear the filter. |
 | Esc, Ctrl+C | Quit. |
+
+Run `sss --help` to see its options.
 
 ### Filtering
 

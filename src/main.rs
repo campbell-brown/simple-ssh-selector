@@ -6,11 +6,20 @@ mod launch;
 mod picker;
 mod ssh_config;
 
+use clap::Parser;
 use std::error::Error;
 use std::path::Path;
 use std::process::ExitCode;
 
+// sss has no options of its own. clap adds `--help` and `--version`, and rejects any other argument.
+// `about` and `version` are read from Cargo.toml.
+// `bin_name` keeps the usage line as `sss` on Windows, where the program file is `sss.exe`.
+#[derive(Parser)]
+#[command(about, version, bin_name = "sss")]
+struct Arguments {}
+
 fn main() -> ExitCode {
+    Arguments::parse();
     match run() {
         Ok(code) => code,
         Err(error) => {
