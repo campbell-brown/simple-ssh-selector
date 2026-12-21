@@ -1,5 +1,7 @@
 # sss
 
+[![CI](https://github.com/campbell-brown/simple-ssh-selector/actions/workflows/ci.yml/badge.svg)](https://github.com/campbell-brown/simple-ssh-selector/actions/workflows/ci.yml)
+
 Pick a host from your `~/.ssh/config` and run `ssh` for it.
 Type to filter the list, then press Enter.
 
@@ -20,7 +22,7 @@ Type to filter the list, then press Enter.
 > [!IMPORTANT]
 > sss runs the `ssh` command, so OpenSSH must be on your `PATH`.
 
-You need Rust 1.85 or later.
+You need a recent stable version of Rust.
 Clone this repository, then run this in its folder:
 
 ```sh

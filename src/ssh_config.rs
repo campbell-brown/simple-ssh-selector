@@ -13,6 +13,10 @@ const INCLUDE_DEPTH_LIMIT: usize = 16;
 const DEFAULT_SSH_PORT: &str = "22";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "`host_name` mirrors OpenSSH's `HostName` setting"
+)]
 pub struct Host {
     pub alias: String,
     pub host_name: Option<String>,

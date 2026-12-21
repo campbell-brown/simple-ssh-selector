@@ -17,3 +17,7 @@ unicode-width = "0.2.3"
 lto = true
 codegen-units = 1
 strip = true
+
+# CI turns these warnings into errors with `-D warnings`.
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
