@@ -2,20 +2,20 @@
 
 [![CI](https://github.com/campbell-brown/simple-ssh-selector/actions/workflows/ci.yml/badge.svg)](https://github.com/campbell-brown/simple-ssh-selector/actions/workflows/ci.yml)
 
-Pick a host from your `~/.ssh/config` and run `ssh` for it.
+sss (simple SSH selector) lists the hosts in your `~/.ssh/config` and runs `ssh` for the one you pick.
 Type to filter the list, then press Enter.
 
 ```text
 >
-▸ prod-db-1     admin@10.0.4.12    via bastion-eu
-  prod-db-2     admin@10.0.4.13    via bastion-eu
-  prod-web      deploy@10.0.2.5
+▸ prod-db   admin@10.0.4.12  via jump-1
+  prod-web  deploy@10.0.2.5
+  prod-api  admin@10.9.0.7   via jump-1 → jump-2
   3/3
 ```
 
 - It opens in a few lines below your prompt and erases itself when it closes, so your scrollback stays as it was.
-- Hosts that use `ProxyJump` show their jump hosts, such as `via gw → bastion`.
-- With an empty filter, the hosts you picked most recently are listed first.
+- When the filter is empty, hosts you picked recently are listed first.
+- Hosts that connect through jump hosts (`ProxyJump`) show the route ssh takes, in order.
 
 ## Install
 
@@ -29,9 +29,16 @@ Clone this repository, then run this in its folder:
 cargo install --path .
 ```
 
-## Use
+## Usage
 
-Run `sss`.
+Start sss from your terminal:
+
+```sh
+sss
+```
+
+The top line is the filter.
+The bottom line shows how many hosts match, out of all your hosts.
 
 | Key | Action |
 | --- | --- |
@@ -44,23 +51,36 @@ Run `sss`.
 | Ctrl+U | Clear the filter. |
 | Esc, Ctrl+C | Quit. |
 
-The filter is fuzzy and searches each host's alias, user, host name, port and jump hosts.
+### Filtering
+
+The filter matches letters in order, even with gaps between them, so `pdb` finds `prod-db`.
+It searches each host's alias, user, host name, port and jump hosts.
 While you type, the best matches are listed first.
+
 Words separated by spaces must each match.
-It supports part of [fzf's search syntax](https://github.com/junegunn/fzf#search-syntax): `'exact`, `^prefix`, `suffix$` and `!exclude`.
+A word can start with a symbol to change how it matches:
 
-## What it reads
+| Word | Matches |
+| --- | --- |
+| `'web` | Hosts that contain `web` exactly, with no gaps. |
+| `^prod` | Hosts whose alias starts with `prod`. |
+| `!test` | Hosts that do not contain `test`. |
 
-sss reads `~/.ssh/config` and the files it pulls in with `Include`.
-Each `Host` alias without wildcards is listed.
-sss reads only `HostName`, `User`, `Port`, `ProxyJump` and `ProxyCommand`.
-Settings from wildcard blocks such as `Host *` are applied to each host, in the same first-value-wins order as OpenSSH.
-The system-wide config file is not read.
-`Match` blocks are ignored.
-Some of their conditions depend on the network or run commands, so sss does not try to evaluate any of them.
-Hosts that connect through a `ProxyCommand` are listed without jump hosts, because the command decides how to connect.
+## How sss reads your config
 
-The list of recent hosts is kept in a plain text file:
+- sss reads `~/.ssh/config` and every file it pulls in with `Include`.
+- Each `Host` alias is listed, except patterns with wildcards such as `Host *`.
+- For each host, sss reads only `HostName`, `User`, `Port`, `ProxyJump` and `ProxyCommand`.
+- Settings in wildcard blocks such as `Host *` also apply, and as in OpenSSH, the first value found for each setting wins.
+- Hosts that use `ProxyCommand` show no jump hosts, because the command decides how to connect.
+- `Match` blocks are ignored, because some of their conditions depend on the network or run commands.
+- The system-wide config file is not read.
+
+## Recent hosts
+
+sss remembers the hosts you pick, most recent first, in a plain text file.
+When the filter is empty, those hosts are listed first and the rest follow in config file order.
+To reset the order, delete the file.
 
 - Linux: `$XDG_STATE_HOME/sss/history`, which is `~/.local/state/sss/history` by default
 - macOS: `~/Library/Application Support/sss/history`
