@@ -1,0 +1,658 @@
+//! The inline host picker.
+//!
+//! It draws a query line, the matching hosts and a match count below the shell prompt.
+//! When it closes it erases itself, so the terminal scrollback is left as it was.
+
+use std::io::{self, Stdout, Write};
+
+use crossterm::cursor::{self, MoveTo, MoveUp};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::style::{PrintStyledContent, StyledContent, Stylize};
+use crossterm::terminal::{self, Clear, ClearType};
+use crossterm::{execute, queue};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use crate::fuzzy::{FuzzyFilter, Match};
+use crate::ssh_config::Host;
+
+/// Enough hosts to choose from at a glance without taking over a small terminal.
+const MAX_VISIBLE_ROWS: usize = 10;
+/// The query line above the rows, and the match count below them.
+const CHROME_LINES: usize = 2;
+const PROMPT: &str = "> ";
+const SELECTED_MARKER: &str = "▸ ";
+const UNSELECTED_MARKER: &str = "  ";
+const COLUMN_GAP: &str = "  ";
+const JUMP_SEPARATOR: &str = " → ";
+
+/// Shows the picker and returns the chosen host, or `None` if the user quit.
+pub fn pick(hosts: &[Host]) -> io::Result<Option<&Host>> {
+    let table = Table::new(hosts);
+    let mut state = PickerState::new(table.rows.iter().map(Row::search_text).collect());
+    let mut screen = InlineScreen::open(hosts.len().min(MAX_VISIBLE_ROWS) + CHROME_LINES)?;
+    loop {
+        let visible_rows = screen.height.saturating_sub(CHROME_LINES);
+        state.scroll_to_selection(visible_rows);
+        let lines = table.render(&state, visible_rows);
+        screen.draw(&lines, PROMPT.width() + state.query.width())?;
+        match event::read()? {
+            // Windows reports key releases too. Act only on presses and repeats.
+            Event::Key(key) if key.kind != KeyEventKind::Release => match state.handle_key(key) {
+                Outcome::Continue => {}
+                Outcome::Quit => return Ok(None),
+                Outcome::Connect(row_index) => return Ok(Some(&hosts[row_index])),
+            },
+            Event::Resize(..) => screen.refit()?,
+            _ => {}
+        }
+    }
+}
+
+/// The text shown for one host. Its search text is these columns joined by spaces.
+struct Row {
+    alias: String,
+    destination: String,
+    /// `via gw → bastion`, or empty when the host has no jump hosts.
+    via: String,
+}
+
+impl Row {
+    fn new(host: &Host) -> Self {
+        let via = if host.jumps.is_empty() {
+            String::new()
+        } else {
+            format!("via {}", host.jumps.join(JUMP_SEPARATOR))
+        };
+        Self {
+            alias: host.alias.clone(),
+            destination: host.destination(),
+            via,
+        }
+    }
+
+    fn search_text(&self) -> String {
+        format!("{} {} {}", self.alias, self.destination, self.via)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    Continue,
+    Quit,
+    Connect(usize),
+}
+
+struct PickerState {
+    row_texts: Vec<String>,
+    filter: FuzzyFilter,
+    query: String,
+    matches: Vec<Match>,
+    /// Index into `matches`.
+    selected: usize,
+    /// Index into `matches` of the first visible row.
+    scroll_offset: usize,
+}
+
+impl PickerState {
+    fn new(row_texts: Vec<String>) -> Self {
+        let mut state = Self {
+            row_texts,
+            filter: FuzzyFilter::new(),
+            query: String::new(),
+            matches: Vec::new(),
+            selected: 0,
+            scroll_offset: 0,
+        };
+        state.refilter();
+        state
+    }
+
+    fn handle_key(&mut self, key: KeyEvent) -> Outcome {
+        // AltGr arrives as Ctrl+Alt on Windows, and it types characters such as `@`.
+        let is_control = key.modifiers.contains(KeyModifiers::CONTROL)
+            && !key.modifiers.contains(KeyModifiers::ALT);
+        match (key.code, is_control) {
+            (KeyCode::Esc, _) | (KeyCode::Char('c'), true) => return Outcome::Quit,
+            (KeyCode::Enter, _) => {
+                return self
+                    .selected_row()
+                    .map_or(Outcome::Continue, Outcome::Connect);
+            }
+            (KeyCode::Up, _) | (KeyCode::Char('k' | 'p'), true) => self.select_previous(),
+            (KeyCode::Down, _) | (KeyCode::Char('j' | 'n'), true) => self.select_next(),
+            (KeyCode::Backspace, _) => self.edit_query(|query| {
+                query.pop();
+            }),
+            (KeyCode::Char('u'), true) => self.edit_query(String::clear),
+            (KeyCode::Char('w'), true) => self.edit_query(delete_last_word),
+            (KeyCode::Char(character), false) => self.edit_query(|query| query.push(character)),
+            _ => {}
+        }
+        Outcome::Continue
+    }
+
+    fn selected_row(&self) -> Option<usize> {
+        self.matches.get(self.selected).map(|found| found.row_index)
+    }
+
+    fn select_previous(&mut self) {
+        self.selected = self.selected.saturating_sub(1);
+    }
+
+    fn select_next(&mut self) {
+        if self.selected + 1 < self.matches.len() {
+            self.selected += 1;
+        }
+    }
+
+    fn edit_query(&mut self, edit: impl FnOnce(&mut String)) {
+        edit(&mut self.query);
+        self.refilter();
+    }
+
+    fn refilter(&mut self) {
+        self.matches = self.filter.filter(&self.row_texts, &self.query);
+        self.selected = 0;
+        self.scroll_offset = 0;
+    }
+
+    /// Scrolls the least distance that keeps the selected row in view.
+    fn scroll_to_selection(&mut self, visible_rows: usize) {
+        if self.selected < self.scroll_offset {
+            self.scroll_offset = self.selected;
+        } else if visible_rows > 0 && self.selected >= self.scroll_offset + visible_rows {
+            self.scroll_offset = self.selected + 1 - visible_rows;
+        }
+    }
+}
+
+fn delete_last_word(query: &mut String) {
+    let without_trailing_space = query.trim_end_matches(' ');
+    let word_start = without_trailing_space
+        .rfind(' ')
+        .map_or(0, |space| space + 1);
+    query.truncate(word_start);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Style {
+    Plain,
+    Dim,
+    Strong,
+    Accent,
+    /// A character that matched the query.
+    Highlight,
+}
+
+impl Style {
+    fn apply(self, text: String) -> StyledContent<String> {
+        match self {
+            Style::Plain => text.stylize(),
+            Style::Dim => text.dim(),
+            Style::Strong => text.bold(),
+            Style::Accent => text.cyan(),
+            Style::Highlight => text.cyan().bold(),
+        }
+    }
+}
+
+type Line = Vec<(char, Style)>;
+
+#[derive(Clone, Copy)]
+enum Emphasis {
+    Selected,
+    Unselected,
+}
+
+/// Column widths fitted to every host, not only the matching ones, so columns stay put while typing.
+struct Columns {
+    alias_width: usize,
+    destination_width: usize,
+}
+
+impl Columns {
+    fn fit(rows: &[Row]) -> Self {
+        let widest = |column: fn(&Row) -> &String| {
+            rows.iter()
+                .map(|row| column(row).width())
+                .max()
+                .unwrap_or(0)
+        };
+        Self {
+            alias_width: widest(|row| &row.alias),
+            destination_width: widest(|row| &row.destination),
+        }
+    }
+
+    fn render_row(&self, row: &Row, found: &Match, emphasis: Emphasis) -> Line {
+        let (marker, alias_style, detail_style) = match emphasis {
+            Emphasis::Selected => (SELECTED_MARKER, Style::Strong, Style::Plain),
+            Emphasis::Unselected => (UNSELECTED_MARKER, Style::Plain, Style::Dim),
+        };
+        // Each column's start in the search text, which is the columns joined by single spaces.
+        let destination_start = row.alias.chars().count() + 1;
+        let via_start = destination_start + row.destination.chars().count() + 1;
+        let segments = [
+            Segment {
+                text: &row.alias,
+                search_start: 0,
+                width: self.alias_width,
+                style: alias_style,
+            },
+            Segment {
+                text: &row.destination,
+                search_start: destination_start,
+                width: self.destination_width,
+                style: detail_style,
+            },
+            Segment {
+                text: &row.via,
+                search_start: via_start,
+                width: 0,
+                style: detail_style,
+            },
+        ];
+        let mut line: Line = marker
+            .chars()
+            .map(|character| (character, Style::Accent))
+            .collect();
+        for (segment_index, segment) in segments.iter().enumerate() {
+            if segment_index > 0 {
+                push_text(&mut line, COLUMN_GAP, Style::Plain);
+            }
+            push_segment(&mut line, segment, &found.positions);
+        }
+        line
+    }
+}
+
+struct Segment<'a> {
+    text: &'a str,
+    search_start: usize,
+    /// The column width in terminal cells. Narrower text is padded with spaces.
+    width: usize,
+    style: Style,
+}
+
+fn push_segment(line: &mut Line, segment: &Segment, matched_positions: &[u32]) {
+    for (offset, character) in segment.text.chars().enumerate() {
+        let search_position = u32::try_from(segment.search_start + offset).unwrap_or(u32::MAX);
+        let style = if matched_positions.binary_search(&search_position).is_ok() {
+            Style::Highlight
+        } else {
+            segment.style
+        };
+        line.push((character, style));
+    }
+    let padding = segment.width.saturating_sub(segment.text.width());
+    line.extend(std::iter::repeat_n((' ', Style::Plain), padding));
+}
+
+fn push_text(line: &mut Line, text: &str, style: Style) {
+    line.extend(text.chars().map(|character| (character, style)));
+}
+
+/// The host rows and their column widths, which do not change while the picker is open.
+struct Table {
+    rows: Vec<Row>,
+    columns: Columns,
+}
+
+impl Table {
+    fn new(hosts: &[Host]) -> Self {
+        let rows: Vec<Row> = hosts.iter().map(Row::new).collect();
+        let columns = Columns::fit(&rows);
+        Self { rows, columns }
+    }
+
+    /// Builds every line of the picker: the query, `visible_rows` rows, then the match count.
+    fn render(&self, state: &PickerState, visible_rows: usize) -> Vec<Line> {
+        let mut lines = Vec::with_capacity(visible_rows + CHROME_LINES);
+        let mut query_line = Line::new();
+        push_text(&mut query_line, PROMPT, Style::Accent);
+        push_text(&mut query_line, &state.query, Style::Plain);
+        lines.push(query_line);
+
+        let mut row_lines: Vec<Line> = state
+            .matches
+            .iter()
+            .enumerate()
+            .skip(state.scroll_offset)
+            .take(visible_rows)
+            .map(|(match_index, found)| {
+                let emphasis = if match_index == state.selected {
+                    Emphasis::Selected
+                } else {
+                    Emphasis::Unselected
+                };
+                self.columns
+                    .render_row(&self.rows[found.row_index], found, emphasis)
+            })
+            .collect();
+        // Keep the height fixed while filtering, so the screen does not jump.
+        row_lines.resize(visible_rows, Line::new());
+        lines.extend(row_lines);
+
+        let count = format!(
+            "{UNSELECTED_MARKER}{}/{}",
+            state.matches.len(),
+            self.rows.len()
+        );
+        let mut count_line = Line::new();
+        push_text(&mut count_line, &count, Style::Dim);
+        lines.push(count_line);
+        lines
+    }
+}
+
+/// An area of the terminal that starts at the line the cursor was on when it opened.
+struct InlineScreen {
+    out: Stdout,
+    top: u16,
+    height: usize,
+    /// The height asked for, which a small terminal can reduce.
+    wanted_height: usize,
+}
+
+impl InlineScreen {
+    fn open(wanted_height: usize) -> io::Result<Self> {
+        let (_, terminal_rows) = terminal::size()?;
+        let height = wanted_height.min(usize::from(terminal_rows)).max(1);
+        let mut out = io::stdout();
+        // Print blank lines to make room. At the bottom of the terminal this scrolls it up.
+        let room_lines = u16::try_from(height - 1).unwrap_or(0);
+        for _ in 0..room_lines {
+            write!(out, "\r\n")?;
+        }
+        if room_lines > 0 {
+            execute!(out, MoveUp(room_lines))?;
+        }
+        let (_, top) = cursor::position()?;
+        // Raw mode comes last: once it is on, `Drop` must run to turn it off, and that needs `Self` to exist.
+        terminal::enable_raw_mode()?;
+        Ok(Self {
+            out,
+            top,
+            height,
+            wanted_height,
+        })
+    }
+
+    /// Finds the picker again after the terminal is resized.
+    /// This assumes the cursor is still on the query line after the resize, where `draw` left it.
+    fn refit(&mut self) -> io::Result<()> {
+        let (_, top) = cursor::position()?;
+        let (_, terminal_rows) = terminal::size()?;
+        let rows_below_top = usize::from(terminal_rows.saturating_sub(top));
+        self.top = top;
+        self.height = self.wanted_height.min(rows_below_top).max(1);
+        Ok(())
+    }
+
+    fn draw(&mut self, lines: &[Line], cursor_column: usize) -> io::Result<()> {
+        let (terminal_columns, _) = terminal::size()?;
+        for (line_offset, line) in (0u16..).zip(lines.iter().take(self.height)) {
+            queue!(
+                self.out,
+                MoveTo(0, self.top + line_offset),
+                Clear(ClearType::CurrentLine)
+            )?;
+            self.queue_line(line, usize::from(terminal_columns))?;
+        }
+        let cursor_column = u16::try_from(cursor_column).unwrap_or(u16::MAX);
+        queue!(
+            self.out,
+            MoveTo(
+                cursor_column.min(terminal_columns.saturating_sub(1)),
+                self.top
+            )
+        )?;
+        self.out.flush()
+    }
+
+    /// Writes the line cut to `width` terminal cells, grouping characters with the same style.
+    fn queue_line(&mut self, line: &[(char, Style)], width: usize) -> io::Result<()> {
+        let visible = &line[..fitting_length(line, width)];
+        for run in visible.chunk_by(|(_, left_style), (_, right_style)| left_style == right_style) {
+            let text: String = run.iter().map(|(character, _)| *character).collect();
+            queue!(self.out, PrintStyledContent(run[0].1.apply(text)))?;
+        }
+        Ok(())
+    }
+}
+
+/// How many characters of `line` fit in `width` terminal cells. Wide characters such as CJK and emoji take two.
+fn fitting_length(line: &[(char, Style)], width: usize) -> usize {
+    let mut used_width = 0;
+    line.iter()
+        .take_while(|(character, _)| {
+            used_width += character.width().unwrap_or(0);
+            used_width <= width
+        })
+        .count()
+}
+
+impl Drop for InlineScreen {
+    /// Erases the picker and turns raw mode off.
+    /// After a panic the picker is left in place instead, because the panic message has been printed over it.
+    fn drop(&mut self) {
+        let _ = terminal::disable_raw_mode();
+        if std::thread::panicking() {
+            let below_picker = usize::from(self.top) + self.height;
+            let _ = execute!(
+                self.out,
+                MoveTo(0, u16::try_from(below_picker).unwrap_or(u16::MAX))
+            );
+            return;
+        }
+        let _ = execute!(
+            self.out,
+            MoveTo(0, self.top),
+            Clear(ClearType::FromCursorDown)
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host(alias: &str, jumps: &[&str]) -> Host {
+        Host {
+            alias: alias.to_string(),
+            host_name: Some(format!("{alias}.example.com")),
+            user: Some("admin".to_string()),
+            port: None,
+            jumps: jumps.iter().map(ToString::to_string).collect(),
+        }
+    }
+
+    fn state_for(hosts: &[Host]) -> PickerState {
+        PickerState::new(
+            hosts
+                .iter()
+                .map(|host| Row::new(host).search_text())
+                .collect(),
+        )
+    }
+
+    fn press(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn press_control(character: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(character), KeyModifiers::CONTROL)
+    }
+
+    fn type_text(state: &mut PickerState, text: &str) {
+        for character in text.chars() {
+            state.handle_key(press(KeyCode::Char(character)));
+        }
+    }
+
+    fn line_text(line: &Line) -> String {
+        line.iter()
+            .map(|(character, _)| *character)
+            .collect::<String>()
+            .trim_end()
+            .to_string()
+    }
+
+    fn sample_hosts() -> Vec<Host> {
+        vec![
+            host("web", &[]),
+            host("db", &["bastion"]),
+            host("deep", &["gw", "bastion"]),
+        ]
+    }
+
+    #[test]
+    fn enter_connects_to_selected_host() {
+        let mut state = state_for(&sample_hosts());
+        state.handle_key(press(KeyCode::Down));
+        assert_eq!(state.handle_key(press(KeyCode::Enter)), Outcome::Connect(1));
+    }
+
+    #[test]
+    fn selection_stops_at_the_ends() {
+        let mut state = state_for(&sample_hosts());
+        state.handle_key(press(KeyCode::Up));
+        assert_eq!(state.selected, 0);
+        for _ in 0..5 {
+            state.handle_key(press_control('j'));
+        }
+        assert_eq!(state.selected, 2);
+    }
+
+    #[test]
+    fn typing_filters_and_resets_selection() {
+        let mut state = state_for(&sample_hosts());
+        state.handle_key(press(KeyCode::Down));
+        type_text(&mut state, "bastion");
+        assert_eq!(state.selected, 0);
+        assert_eq!(state.selected_row(), Some(1));
+        assert_eq!(state.matches.len(), 2);
+    }
+
+    #[test]
+    fn enter_with_no_matches_does_nothing() {
+        let mut state = state_for(&sample_hosts());
+        type_text(&mut state, "zzz");
+        assert_eq!(state.handle_key(press(KeyCode::Enter)), Outcome::Continue);
+    }
+
+    #[test]
+    fn escape_and_control_c_quit() {
+        let mut state = state_for(&sample_hosts());
+        assert_eq!(state.handle_key(press(KeyCode::Esc)), Outcome::Quit);
+        assert_eq!(state.handle_key(press_control('c')), Outcome::Quit);
+    }
+
+    #[test]
+    fn control_w_deletes_last_word_and_control_u_clears() {
+        let mut state = state_for(&sample_hosts());
+        type_text(&mut state, "db via ");
+        state.handle_key(press_control('w'));
+        assert_eq!(state.query, "db ");
+        state.handle_key(press_control('u'));
+        assert_eq!(state.query, "");
+    }
+
+    #[test]
+    fn altgr_characters_are_typed() {
+        let mut state = state_for(&sample_hosts());
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        state.handle_key(KeyEvent::new(KeyCode::Char('@'), altgr));
+        assert_eq!(state.query, "@");
+    }
+
+    #[test]
+    fn scrolls_to_keep_selection_visible() {
+        let mut state = state_for(&sample_hosts());
+        state.selected = 2;
+        state.scroll_to_selection(2);
+        assert_eq!(state.scroll_offset, 1);
+        state.selected = 0;
+        state.scroll_to_selection(2);
+        assert_eq!(state.scroll_offset, 0);
+    }
+
+    #[test]
+    fn renders_aligned_columns_with_jump_hosts() {
+        let hosts = sample_hosts();
+        let state = state_for(&hosts);
+        let lines = Table::new(&hosts).render(&state, 3);
+        let texts: Vec<String> = lines.iter().map(line_text).collect();
+        assert_eq!(
+            texts,
+            [
+                ">",
+                "▸ web   admin@web.example.com",
+                "  db    admin@db.example.com    via bastion",
+                "  deep  admin@deep.example.com  via gw → bastion",
+                "  3/3",
+            ]
+        );
+    }
+
+    #[test]
+    fn render_keeps_height_when_few_matches() {
+        let hosts = sample_hosts();
+        let mut state = state_for(&hosts);
+        type_text(&mut state, "gw");
+        let lines = Table::new(&hosts).render(&state, 3);
+        assert_eq!(lines.len(), 5);
+        assert_eq!(line_text(&lines[4]), "  1/3");
+    }
+
+    #[test]
+    fn wide_characters_count_as_two_cells() {
+        let line: Line = "a漢b"
+            .chars()
+            .map(|character| (character, Style::Plain))
+            .collect();
+        assert_eq!(fitting_length(&line, 3), 2);
+        assert_eq!(fitting_length(&line, 4), 3);
+    }
+
+    #[test]
+    fn columns_are_padded_by_display_width() {
+        let hosts = vec![host("漢字", &[]), host("abcd", &[])];
+        let state = state_for(&hosts);
+        let lines = Table::new(&hosts).render(&state, 2);
+        let destination_start = |line: &Line| {
+            let text: String = line.iter().map(|(character, _)| *character).collect();
+            text[..text.find("admin").unwrap()].width()
+        };
+        assert_eq!(destination_start(&lines[1]), destination_start(&lines[2]));
+    }
+
+    #[test]
+    fn highlights_the_right_character_after_combining_accents() {
+        // "e" followed by a combining acute accent is two characters but one grapheme cluster.
+        let hosts = vec![host("ce\u{301}x", &[])];
+        let mut state = state_for(&hosts);
+        type_text(&mut state, "x");
+        let lines = Table::new(&hosts).render(&state, 1);
+        let highlighted: String = lines[1]
+            .iter()
+            .filter(|(_, style)| *style == Style::Highlight)
+            .map(|(character, _)| *character)
+            .collect();
+        assert_eq!(highlighted, "x");
+    }
+
+    #[test]
+    fn highlights_matched_characters() {
+        let hosts = sample_hosts();
+        let mut state = state_for(&hosts);
+        type_text(&mut state, "web");
+        let lines = Table::new(&hosts).render(&state, 1);
+        let highlighted: String = lines[1]
+            .iter()
+            .filter(|(_, style)| *style == Style::Highlight)
+            .map(|(character, _)| *character)
+            .collect();
+        assert_eq!(highlighted, "web");
+    }
+}

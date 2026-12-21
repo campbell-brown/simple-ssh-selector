@@ -1,0 +1,19 @@
+[package]
+name = "sss"
+version = "0.1.0"
+edition = "2024"
+description = "Pick a host from ~/.ssh/config and run ssh for it"
+license = "MIT"
+
+[dependencies]
+crossterm = "0.29.0"
+dirs = "7.0.0"
+nucleo-matcher = "0.3.1"
+unicode-width = "0.2.3"
+
+# A small, fast binary.
+# Do not set `panic = "abort"`: the picker needs unwinding to restore the terminal after a panic.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

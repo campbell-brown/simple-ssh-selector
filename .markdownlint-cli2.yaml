@@ -1,0 +1,9 @@
+# https://github.com/DavidAnson/markdownlint-cli2#configuration
+config:
+  # Line length (https://github.com/DavidAnson/markdownlint/blob/main/doc/md013.md)
+  MD013: false
+  # Multiple headings with the same content (https://github.com/DavidAnson/markdownlint/blob/main/doc/md024.md)
+  MD024:
+    siblings_only: true
+gitignore: true
+showFound: true
