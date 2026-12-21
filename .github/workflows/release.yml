@@ -1,0 +1,114 @@
+name: Release
+
+# Pushing a tag such as `v0.1.0` builds sss for each platform and publishes a GitHub release.
+# Starting the workflow by hand builds everything without publishing, to try out changes to this file.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Check version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read the version from Cargo.toml
+        id: version
+        run: echo "version=$(grep -m 1 '^version' Cargo.toml | cut -d '"' -f 2)" >> "$GITHUB_OUTPUT"
+      # Stops a release whose program would report a different version than its tag.
+      - name: Check the tag matches the version
+        if: github.event_name == 'push'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $VERSION in Cargo.toml."
+            exit 1
+          fi
+      # The release notes link to the changelog, so it must describe this version.
+      - name: Check CHANGELOG.md has the version
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if ! grep -q "^## $VERSION " CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no section for $VERSION."
+            exit 1
+          fi
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: check
+    strategy:
+      matrix:
+        include:
+          # Windows' own tar.exe can write zip files. The tar that comes with bash on the runner cannot.
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            program: sss.exe
+            extension: zip
+            tar: /c/Windows/System32/tar.exe
+          # musl is built into the program, so it does not need the system's C library and runs on any x86_64 Linux.
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            program: sss
+            extension: tar.gz
+            tar: tar
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            program: sss
+            extension: tar.gz
+            tar: tar
+    runs-on: ${{ matrix.os }}
+    env:
+      ARCHIVE: sss-v${{ needs.check.outputs.version }}-${{ matrix.target }}.${{ matrix.extension }}
+    steps:
+      - uses: actions/checkout@v7
+      # No cache: releases are rare, and a clean build cannot pick up anything stale.
+      - name: Install Rust
+        run: |
+          rustup toolchain install
+          rustup target add ${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      # `-a` picks the format from the file extension.
+      - name: Package
+        run: ${{ matrix.tar }} -a -c -f "$ARCHIVE" README.md LICENSE -C target/${{ matrix.target }}/release ${{ matrix.program }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARCHIVE }}
+          path: ${{ env.ARCHIVE }}
+
+  release:
+    name: Publish release
+    needs: build
+    # Only a pushed tag publishes. A run started by hand never does, even when a tag is picked to run it from.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      # Creating a release and uploading files to it needs write access.
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Write checksums
+        working-directory: dist
+        run: sha256sum sss-v* > SHA256SUMS
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Tells gh which repository to use, as this job has no checkout.
+          GH_REPO: ${{ github.repository }}
+          NOTES: See [CHANGELOG.md](${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}/CHANGELOG.md) for what changed.
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "sss $GITHUB_REF_NAME" --notes "$NOTES"
