@@ -137,9 +137,9 @@ ssh reads these lines as comments, so they never change how ssh connects.
 | `#sss Tags` | Tags separated by spaces, commas or both. | Shows the tags in the Tags column, separated by commas. |
 | `#sss Hidden` | `yes` or `no`. | `yes` leaves the host out of the list. `ssh` still works for it. |
 
-- Like ssh's own settings, a `#sss` line applies to every host its `Host` line matches, including wildcards such as `Host scm:*`.
+- Like ssh's own settings, a `#sss` line applies to every host its `Host` line matches, including wildcards such as `Host git-*`.
   If more than one block sets the same thing for a host, the first one in the file wins.
-  So to keep one `scm:` host listed while `Host scm:*` hides the rest, put `#sss Hidden no` in its own block, above the `Host scm:*` block.
+  So to keep one `git-` host listed while `Host git-*` hides the rest, put `#sss Hidden no` in its own block, above the `Host git-*` block.
 - The filter searches names and tags.
 - A column appears only when at least one host has something in it.
 - `#sss` and the setting names can be written in any case, such as `#SSS name`.
@@ -159,12 +159,6 @@ Host prod-web
     #sss Tags server
     HostName 10.0.2.5
     User deploy
-
-Host scm:gitlab
-    HostName gitlab.example.com
-
-Host scm:*
-    #sss Hidden yes
 ```
 
 sss shows:
@@ -174,7 +168,7 @@ sss shows:
   Name                 Host      Destination      Via     Tags
 ▸ Production database  prod-db   admin@10.0.4.12  jump-1  server, prod
                        prod-web  deploy@10.0.2.5          server
-  2/2 (1 hidden)
+  2/2
 ```
 
 ## Recent hosts
