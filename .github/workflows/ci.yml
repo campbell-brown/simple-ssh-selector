@@ -14,8 +14,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # sss has code that only builds on Unix and code that only builds on Windows, so each platform is checked.
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # sss has code that only builds on Unix and code that only builds on Windows, so both are checked.
+        # macOS runs the same Unix code as Linux, and GitHub's macOS runners are often too busy to start the job.
+        # The release workflow still builds for macOS before it publishes anything.
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
