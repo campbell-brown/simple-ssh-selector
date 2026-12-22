@@ -1,7 +1,8 @@
-//! The inline host picker.
+//! The host picker.
 //!
-//! It draws a query line, column titles, the matching hosts and a match count below the shell prompt.
-//! When it closes it erases itself, so the terminal scrollback is left as it was.
+//! It draws a query line, column titles, the matching hosts and a match count below the shell prompt,
+//! or on the terminal's alternate screen when it is full screen.
+//! When it closes it erases itself or leaves the alternate screen, so the terminal scrollback is left as it was.
 
 use std::io::{self, Stdout, Write};
 use std::time::{Duration, Instant};
@@ -12,7 +13,7 @@ use crossterm::event::{
     KeyModifiers, MouseButton, MouseEventKind,
 };
 use crossterm::style::{Color, PrintStyledContent, StyledContent, Stylize};
-use crossterm::terminal::{self, Clear, ClearType};
+use crossterm::terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{execute, queue};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -46,10 +47,12 @@ const LABEL_COLUMNS: usize = 2;
 
 /// Shows the picker with `query` already typed, and returns the chosen host, or `None` if the user quit.
 /// `hidden_count` is how many hosts `#sss Hidden` leaves out, for the count line.
+/// `fullscreen` uses the whole terminal instead of a few lines below the prompt.
 pub fn pick<'a>(
     hosts: &'a [Host],
     query: &str,
     hidden_count: usize,
+    fullscreen: bool,
 ) -> io::Result<Option<&'a Host>> {
     let mut table = Table::new(hosts);
     table.hidden_count = hidden_count;
@@ -57,7 +60,11 @@ pub fn pick<'a>(
         table.rows.iter().map(Row::search_text).collect(),
         query.to_string(),
     );
-    let mut screen = InlineScreen::open(hosts.len().min(MAX_VISIBLE_ROWS) + CHROME_LINES)?;
+    let mut screen = if fullscreen {
+        Screen::open_fullscreen()?
+    } else {
+        Screen::open(hosts.len().min(MAX_VISIBLE_ROWS) + CHROME_LINES)?
+    };
     loop {
         let visible_rows = screen.height.saturating_sub(CHROME_LINES);
         state.scroll_to_selection(visible_rows);
@@ -544,16 +551,19 @@ impl Table {
     }
 }
 
-/// An area of the terminal that starts at the line the cursor was on when it opened.
-struct InlineScreen {
+/// An area of the terminal that starts at the line the cursor was on when it opened,
+/// or the whole terminal when it is full screen.
+struct Screen {
     out: Stdout,
     top: u16,
     height: usize,
     /// The height asked for, which a small terminal can reduce.
     wanted_height: usize,
+    /// Whether it uses the terminal's alternate screen and fills it.
+    is_fullscreen: bool,
 }
 
-impl InlineScreen {
+impl Screen {
     fn open(wanted_height: usize) -> io::Result<Self> {
         let (_, terminal_rows) = terminal::size()?;
         let height = wanted_height.min(usize::from(terminal_rows)).max(1);
@@ -574,17 +584,58 @@ impl InlineScreen {
             top,
             height,
             wanted_height,
+            is_fullscreen: false,
         };
         // While the picker is open, mouse events go to sss rather than the terminal, so the wheel can move the selection.
         execute!(screen.out, EnableMouseCapture)?;
         Ok(screen)
     }
 
-    /// Finds the picker again after the terminal is resized.
-    /// This assumes the cursor is still on the query line after the resize, where `draw` left it.
-    fn refit(&mut self) -> io::Result<()> {
-        let (_, top) = cursor::position()?;
+    /// Opens on the terminal's alternate screen and fills it.
+    /// Leaving the alternate screen puts back what the terminal showed before, so the scrollback stays as it was.
+    fn open_fullscreen() -> io::Result<Self> {
         let (_, terminal_rows) = terminal::size()?;
+        let mut out = io::stdout();
+        execute!(out, EnterAlternateScreen)?;
+        if let Err(error) = terminal::enable_raw_mode() {
+            let _ = execute!(out, LeaveAlternateScreen);
+            return Err(error);
+        }
+        // A panic message printed on the alternate screen would vanish when `Drop` leaves it,
+        // so the terminal is put back before the message is printed.
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let _ = terminal::disable_raw_mode();
+            let _ = execute!(
+                io::stdout(),
+                DisableMouseCapture,
+                Show,
+                LeaveAlternateScreen
+            );
+            default_hook(info);
+        }));
+        // From here `Drop` undoes all of the above: raw mode, the alternate screen and the panic hook.
+        let mut screen = Self {
+            out,
+            top: 0,
+            height: usize::from(terminal_rows).max(1),
+            wanted_height: usize::MAX,
+            is_fullscreen: true,
+        };
+        execute!(screen.out, EnableMouseCapture)?;
+        Ok(screen)
+    }
+
+    /// Finds the picker again after the terminal is resized.
+    /// Full screen just takes the new height. Inline, this assumes the cursor is still on the query line
+    /// after the resize, where `draw` left it.
+    fn refit(&mut self) -> io::Result<()> {
+        let (_, terminal_rows) = terminal::size()?;
+        if self.is_fullscreen {
+            self.height = usize::from(terminal_rows).max(1);
+            return Ok(());
+        }
+        let (_, top) = cursor::position()?;
         let rows_below_top = usize::from(terminal_rows.saturating_sub(top));
         self.top = top;
         self.height = self.wanted_height.min(rows_below_top).max(1);
@@ -656,13 +707,23 @@ fn fitting_length(line: &[(char, Style)], width: usize) -> usize {
         .count()
 }
 
-impl Drop for InlineScreen {
-    /// Erases the picker, and gives the mouse back to the terminal and turns raw mode off.
-    /// After a panic the picker is left in place instead, because the panic message has been printed over it.
+impl Drop for Screen {
+    /// Gives the mouse back to the terminal, turns raw mode off, and erases the picker or leaves the alternate screen.
+    /// After a panic an inline picker is left in place, because the panic message has been printed over it.
     fn drop(&mut self) {
         // `draw` shows the cursor again at its end, but a failed write could leave it hidden.
         let _ = execute!(self.out, DisableMouseCapture, Show);
         let _ = terminal::disable_raw_mode();
+        if self.is_fullscreen {
+            // After a panic, the panic hook has already left the alternate screen.
+            // `take_hook` cannot be called while panicking, so the hook stays in place as the program ends.
+            if !std::thread::panicking() {
+                // Puts back the default panic hook that `open_fullscreen` replaced.
+                drop(std::panic::take_hook());
+                let _ = execute!(self.out, LeaveAlternateScreen);
+            }
+            return;
+        }
         if std::thread::panicking() {
             let below_picker = usize::from(self.top) + self.height;
             let _ = execute!(

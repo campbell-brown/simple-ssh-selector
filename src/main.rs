@@ -26,6 +26,10 @@ struct Arguments {
     #[arg(short = 'F', long = "config", value_name = "FILE")]
     config: Option<PathBuf>,
 
+    /// Use the whole terminal instead of a few lines below the prompt
+    #[arg(long)]
+    fullscreen: bool,
+
     /// Passed to ssh after the host, as if typed after `ssh <host>`, such as `-L 5432:localhost:5432` or a command
     // `last` means these come only after `--`, so they are never mistaken for filter words.
     #[arg(last = true, value_name = "SSH ARGUMENTS")]
@@ -65,7 +69,13 @@ fn run(arguments: &Arguments) -> Result<ExitCode, Box<dyn Error>> {
         let recent = history_path.as_deref().map_or_default(load_history);
         let hosts = history::order_by_pins_then_recent(config.hosts, &recent);
         let query = arguments.filter.join(" ");
-        let Some(chosen) = picker::pick(&hosts, &query, config.hidden_hosts.len())? else {
+        let Some(chosen) = picker::pick(
+            &hosts,
+            &query,
+            config.hidden_hosts.len(),
+            arguments.fullscreen,
+        )?
+        else {
             return Ok(ExitCode::SUCCESS);
         };
         chosen.alias.clone()

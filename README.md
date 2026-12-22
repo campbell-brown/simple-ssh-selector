@@ -17,6 +17,7 @@ Type to filter the list, then press Enter.
 ```
 
 - It opens in a few lines below your prompt and erases itself when it closes, so your scrollback stays as it was.
+  With `--fullscreen`, it fills the whole terminal, and your scrollback still stays as it was.
 - When the filter is empty, pinned hosts are listed first, then hosts you picked recently.
 - Hosts that connect through jump hosts (`ProxyJump`) show the route ssh takes, in order.
 - You can name, tag, pin and hide hosts with [settings for sss](#settings-for-sss) in your ssh config.
@@ -101,6 +102,7 @@ sss prod-db                     # runs ssh for prod-db
 sss prod-db -- uptime           # passes everything after -- to ssh
 sss -- -L 5432:localhost:5432   # pick a host, then open a tunnel
 sss -F ~/work/ssh_config        # use another ssh config, like ssh -F
+sss --fullscreen                # use the whole terminal
 ```
 
 Run `sss --help` to see all options.
