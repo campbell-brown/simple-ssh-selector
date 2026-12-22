@@ -11,6 +11,8 @@ cargo test
 cargo build --release
 ```
 
+CI also checks `install.sh` with ShellCheck and `install.ps1` with PSScriptAnalyzer.
+
 ## Releasing
 
 1. Set the new version in `Cargo.toml`, then run `cargo build` so `Cargo.lock` matches.

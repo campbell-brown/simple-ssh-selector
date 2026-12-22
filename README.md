@@ -22,6 +22,27 @@ Type to filter the list, then press Enter.
 > [!IMPORTANT]
 > sss runs the `ssh` command, so OpenSSH must be on your `PATH`.
 
+The install scripts download the latest release and check it against its published checksums.
+To update sss, run the same command again.
+
+### Linux and macOS
+
+For x86_64 Linux and Apple Silicon Macs. This installs sss into `~/.local/bin`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/campbell-brown/simple-ssh-selector/main/install.sh | bash
+```
+
+### Windows
+
+This installs sss into `%LOCALAPPDATA%\Programs\sss` and adds that folder to your `PATH`:
+
+```powershell
+irm https://raw.githubusercontent.com/campbell-brown/simple-ssh-selector/main/install.ps1 | iex
+```
+
+### From source
+
 You need a recent stable version of Rust.
 Clone this repository, then run this in its folder:
 

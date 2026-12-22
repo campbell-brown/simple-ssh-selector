@@ -70,6 +70,7 @@ jobs:
             tar: tar
     runs-on: ${{ matrix.os }}
     env:
+      # install.sh and install.ps1 find their download by this name pattern, so changing it breaks them.
       ARCHIVE: sss-v${{ needs.check.outputs.version }}-${{ matrix.target }}.${{ matrix.extension }}
     steps:
       - uses: actions/checkout@v7
@@ -102,6 +103,7 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      # install.sh and install.ps1 read this file to find and check the latest archives.
       - name: Write checksums
         working-directory: dist
         run: sha256sum sss-v* > SHA256SUMS

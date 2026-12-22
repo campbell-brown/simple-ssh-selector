@@ -47,3 +47,19 @@ jobs:
         run: cargo test
       - name: Build
         run: cargo build --release
+
+  # The install scripts run on other people's machines, so they are checked for common mistakes.
+  # The Ubuntu runner comes with both ShellCheck and PSScriptAnalyzer.
+  install-scripts:
+    name: Check install scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: ShellCheck
+        run: shellcheck install.sh
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          $problems = Invoke-ScriptAnalyzer -Path install.ps1
+          $problems
+          if ($problems) { exit 1 }

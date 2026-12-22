@@ -1,0 +1,2 @@
+# Bash cannot run a script with Windows line endings, so install.sh keeps Unix ones even in a Windows checkout.
+*.sh text eol=lf
