@@ -101,7 +101,7 @@ A word can start with a symbol to change how it matches:
 | Word | Matches |
 | --- | --- |
 | `'web` | Hosts that contain `web` exactly, with no gaps. |
-| `^prod` | Hosts whose alias starts with `prod`. |
+| `^prod` | Hosts whose row starts with `prod`: the name, or the alias if there is no name. |
 | `!test` | Hosts that do not contain `test`. |
 
 ## How sss reads your config
@@ -156,9 +156,9 @@ sss shows:
 
 ```text
 >
-  Host      Name                 Destination      Via     Tags
-▸ prod-db   Production database  admin@10.0.4.12  jump-1  server, prod
-  prod-web                       deploy@10.0.2.5          server
+  Name                 Host      Destination      Via     Tags
+▸ Production database  prod-db   admin@10.0.4.12  jump-1  server, prod
+                       prod-web  deploy@10.0.2.5          server
   2/2
 ```
 

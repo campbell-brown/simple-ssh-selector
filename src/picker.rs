@@ -32,9 +32,9 @@ const SELECTED_BACKGROUND: Color = Color::AnsiValue(236);
 const SELECTED_FOREGROUND: Color = Color::AnsiValue(254);
 const JUMP_SEPARATOR: &str = " → ";
 const TAG_SEPARATOR: &str = ", ";
-const COLUMN_TITLES: [&str; COLUMN_COUNT] = ["Host", "Name", "Destination", "Via", "Tags"];
+const COLUMN_TITLES: [&str; COLUMN_COUNT] = ["Name", "Host", "Destination", "Via", "Tags"];
 const COLUMN_COUNT: usize = 5;
-/// Host and Name label the host, so they stand out more than the other columns.
+/// Name and Host label the host, so they stand out more than the other columns.
 const LABEL_COLUMNS: usize = 2;
 
 /// Shows the picker and returns the chosen host, or `None` if the user quit.
@@ -93,8 +93,8 @@ impl Row {
     fn new(host: &Host) -> Self {
         Self {
             cells: [
-                host.alias.clone(),
                 host.name.clone().unwrap_or_default(),
+                host.alias.clone(),
                 host.destination(),
                 host.jumps.join(JUMP_SEPARATOR),
                 host.tags.join(TAG_SEPARATOR),
@@ -767,9 +767,9 @@ mod tests {
             texts,
             [
                 "> ",
-                "  Host  Name                 Destination            Tags",
-                "▸ db    Production database  admin@db.example.com   server, prod",
-                "  web                        admin@web.example.com",
+                "  Name                 Host  Destination            Tags",
+                "▸ Production database  db    admin@db.example.com   server, prod",
+                "                       web   admin@web.example.com",
                 "  2/2",
             ]
         );
