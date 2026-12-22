@@ -33,6 +33,8 @@ pub struct Host {
     pub name: Option<String>,
     /// From `#sss Tags`.
     pub tags: Vec<String>,
+    /// From `#sss Pinned`.
+    pub pinned: bool,
 }
 
 impl Host {
@@ -268,6 +270,7 @@ fn include_blocks(
 enum SssValue {
     Hidden(bool),
     Name(String),
+    Pinned(bool),
     Tags(Vec<String>),
 }
 
@@ -278,12 +281,8 @@ fn parse_sss_value(directive: &Directive) -> Result<SssValue, String> {
     let needs_value = || format!("sss setting \"{keyword}\" needs a value");
     match keyword {
         "" => Err("sss setting has no name".to_string()),
-        "hidden" => match split_arguments(value).first() {
-            None => Err(needs_value()),
-            Some(argument) => parse_yes_no(argument)
-                .map(SssValue::Hidden)
-                .ok_or_else(|| "sss setting \"hidden\" must be yes or no".to_string()),
-        },
+        "hidden" => parse_yes_no_setting(keyword, value).map(SssValue::Hidden),
+        "pinned" => parse_yes_no_setting(keyword, value).map(SssValue::Pinned),
         // The rest of the line is the name, so an apostrophe in it is kept. Surrounding double quotes are optional.
         "name" => {
             let name = value
@@ -310,6 +309,15 @@ fn parse_sss_value(directive: &Directive) -> Result<SssValue, String> {
             }
         }
         _ => Err(format!("unknown sss setting \"{keyword}\"")),
+    }
+}
+
+/// Reads a `yes` or `no` value, or says what is wrong with it.
+fn parse_yes_no_setting(keyword: &str, value: &str) -> Result<bool, String> {
+    match split_arguments(value).first() {
+        None => Err(format!("sss setting \"{keyword}\" needs a value")),
+        Some(argument) => parse_yes_no(argument)
+            .ok_or_else(|| format!("sss setting \"{keyword}\" must be yes or no")),
     }
 }
 
@@ -387,6 +395,7 @@ fn parse_hosts(blocks: &[Block]) -> (Vec<Host>, Vec<Host>) {
             port: settings.port,
             name: settings.name,
             tags: settings.tags.unwrap_or_default(),
+            pinned: settings.pinned == Some(true),
             alias,
         });
     }
@@ -441,6 +450,7 @@ struct Settings {
     port: Option<String>,
     proxy: Option<Proxy>,
     hidden: Option<bool>,
+    pinned: Option<bool>,
     name: Option<String>,
     tags: Option<Vec<String>>,
 }
@@ -458,6 +468,7 @@ impl Settings {
             // A bad sss setting is skipped, so a later block can still set it. `parse_blocks` warns about it.
             match parse_sss_value(directive) {
                 Ok(SssValue::Hidden(hidden)) => set_if_unset(&mut self.hidden, Some(hidden)),
+                Ok(SssValue::Pinned(pinned)) => set_if_unset(&mut self.pinned, Some(pinned)),
                 Ok(SssValue::Name(name)) => set_if_unset(&mut self.name, Some(name)),
                 Ok(SssValue::Tags(tags)) => set_if_unset(&mut self.tags, Some(tags)),
                 Err(_) => {}
@@ -651,6 +662,7 @@ mod tests {
                 jumps: Vec::new(),
                 name: None,
                 tags: Vec::new(),
+                pinned: false,
             }]
         );
     }
@@ -740,6 +752,7 @@ mod tests {
             jumps: Vec::new(),
             name: None,
             tags: Vec::new(),
+            pinned: false,
         };
         assert_eq!(host.destination(), "deploy@web.example.com:2222");
     }
@@ -754,6 +767,7 @@ mod tests {
             jumps: Vec::new(),
             name: None,
             tags: Vec::new(),
+            pinned: false,
         };
         assert_eq!(host.destination(), "web");
     }
@@ -814,6 +828,21 @@ mod tests {
     }
 
     #[test]
+    fn reads_sss_pinned() {
+        let text = "Host keep\n  #sss Pinned no\nHost web db keep\n  #sss Pinned yes\nHost plain\n";
+        let pinned: Vec<bool> = hosts_from(text).iter().map(|host| host.pinned).collect();
+        assert_eq!(pinned, [false, true, true, false]);
+    }
+
+    #[test]
+    fn hidden_wins_over_pinned() {
+        let config = config_from("Host web\n  #sss Pinned yes\n  #sss Hidden yes\n");
+        assert_eq!(config.hosts.len(), 0);
+        assert_eq!(config.hidden_hosts.len(), 1);
+        assert_eq!(config.warnings, Vec::<String>::new());
+    }
+
+    #[test]
     fn sss_settings_follow_first_value_wins() {
         let text = "Host scm:keep\n  #sss Hidden no\n  #sss Tags mine\nHost scm:*\n  #sss Hidden yes\nHost *\n  #sss Tags all\n";
         let hosts = hosts_from(text);
@@ -856,7 +885,7 @@ mod tests {
 
     #[test]
     fn warns_about_bad_sss_settings_with_line_numbers() {
-        let text = "Host web\n  #sss Hiden yes\n  #sss Hidden maybe\n  #sss Tags ,\n  #sss =x\n";
+        let text = "Host web\n  #sss Hiden yes\n  #sss Hidden maybe\n  #sss Tags ,\n  #sss =x\n  #sss Pinned\n  #sss Pinned sure\n";
         let config = config_from(text);
         assert_eq!(
             config.warnings,
@@ -865,6 +894,8 @@ mod tests {
                 "config line 3: sss setting \"hidden\" must be yes or no",
                 "config line 4: sss setting \"tags\" needs a value",
                 "config line 5: sss setting has no name",
+                "config line 6: sss setting \"pinned\" needs a value",
+                "config line 7: sss setting \"pinned\" must be yes or no",
             ]
         );
         assert_eq!(config.hosts.len(), 1);

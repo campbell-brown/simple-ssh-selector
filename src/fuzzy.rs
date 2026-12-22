@@ -55,7 +55,7 @@ impl FuzzyFilter {
                 ))
             })
             .collect();
-        // `sort_by_key` is stable, which keeps recent hosts above others that score the same.
+        // `sort_by_key` is stable, which keeps pinned and recent hosts above others that score the same.
         scored_matches.sort_by_key(|(score, _)| Reverse(*score));
         scored_matches.into_iter().map(|(_, found)| found).collect()
     }
@@ -113,6 +113,15 @@ mod tests {
     fn better_matches_come_first() {
         let row_texts = texts(&["d-e-v", "dev"]);
         assert_eq!(matched_rows(&row_texts, "dev"), [1, 0]);
+    }
+
+    /// Pinned and recent hosts come first in the input, so they win ties only if equal scores keep the input order.
+    #[test]
+    fn equal_scores_keep_their_order() {
+        let row_texts = texts(&["dev-a", "dev-b"]);
+        assert_eq!(matched_rows(&row_texts, "dev"), [0, 1]);
+        let row_texts = texts(&["dev-b", "dev-a"]);
+        assert_eq!(matched_rows(&row_texts, "dev"), [0, 1]);
     }
 
     #[test]

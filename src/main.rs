@@ -63,7 +63,7 @@ fn run(arguments: &Arguments) -> Result<ExitCode, Box<dyn Error>> {
             return Err(format!("no hosts found in {}", config_path.display()).into());
         }
         let recent = history_path.as_deref().map_or_default(load_history);
-        let hosts = history::order_by_recent(config.hosts, &recent);
+        let hosts = history::order_by_pins_then_recent(config.hosts, &recent);
         let query = arguments.filter.join(" ");
         let Some(chosen) = picker::pick(&hosts, &query, config.hidden_hosts.len())? else {
             return Ok(ExitCode::SUCCESS);

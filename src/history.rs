@@ -35,13 +35,19 @@ pub fn record(path: &Path, alias: &str) -> io::Result<()> {
     fs::write(path, recent.join("\n") + "\n")
 }
 
-/// Puts recently picked hosts first, most recent first. The other hosts keep their config file order.
-pub fn order_by_recent(mut hosts: Vec<Host>, recent: &[String]) -> Vec<Host> {
+/// Puts pinned hosts first in config file order, then recently picked hosts, most recent first.
+/// The other hosts keep their config file order.
+pub fn order_by_pins_then_recent(mut hosts: Vec<Host>, recent: &[String]) -> Vec<Host> {
+    // The sort is stable, so pinned hosts, which all get the same key, keep their config file order.
     hosts.sort_by_key(|host| {
-        recent
+        if host.pinned {
+            return (false, 0);
+        }
+        let recent_position = recent
             .iter()
             .position(|alias| *alias == host.alias)
-            .unwrap_or(usize::MAX)
+            .unwrap_or(usize::MAX);
+        (true, recent_position)
     });
     hosts
 }
@@ -66,6 +72,7 @@ mod tests {
             jumps: Vec::new(),
             name: None,
             tags: Vec::new(),
+            pinned: false,
         }
     }
 
@@ -76,9 +83,19 @@ mod tests {
     #[test]
     fn recent_hosts_come_first_and_others_keep_order() {
         let hosts = vec![host("a"), host("b"), host("c"), host("d")];
-        let ordered = order_by_recent(hosts, &strings(&["c", "gone", "a"]));
+        let ordered = order_by_pins_then_recent(hosts, &strings(&["c", "gone", "a"]));
         let aliases: Vec<&str> = ordered.iter().map(|host| host.alias.as_str()).collect();
         assert_eq!(aliases, ["c", "a", "b", "d"]);
+    }
+
+    #[test]
+    fn pinned_hosts_come_first_in_config_order() {
+        let mut hosts = vec![host("a"), host("b"), host("c"), host("d"), host("e")];
+        hosts[3].pinned = true;
+        hosts[1].pinned = true;
+        let ordered = order_by_pins_then_recent(hosts, &strings(&["d", "e", "c"]));
+        let aliases: Vec<&str> = ordered.iter().map(|host| host.alias.as_str()).collect();
+        assert_eq!(aliases, ["b", "d", "e", "c", "a"]);
     }
 
     #[test]

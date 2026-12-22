@@ -29,6 +29,8 @@ const CHROME_LINES: usize = LINES_ABOVE_ROWS + 1;
 const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
 const PROMPT: &str = "> ";
 const SELECTED_MARKER: &str = "▸ ";
+/// Marks a host with `#sss Pinned yes`. On the selected row, the selected marker takes its place.
+const PINNED_MARKER: &str = "• ";
 const UNSELECTED_MARKER: &str = "  ";
 const COLUMN_GAP: &str = "  ";
 /// fzf's colors for the selected line in its default theme: light text on dark gray.
@@ -113,6 +115,7 @@ fn read_event() -> io::Result<Event> {
 /// Its search text is the cells joined by spaces, so a row matches only on text it shows.
 struct Row {
     cells: [String; COLUMN_COUNT],
+    is_pinned: bool,
 }
 
 impl Row {
@@ -125,6 +128,7 @@ impl Row {
                 host.jumps.join(JUMP_SEPARATOR),
                 host.tags.join(TAG_SEPARATOR),
             ],
+            is_pinned: host.pinned,
         }
     }
 
@@ -401,6 +405,7 @@ impl Columns {
     fn render_row(&self, row: &Row, found: &Match, emphasis: Emphasis) -> Line {
         let (marker, label_style, detail_style) = match emphasis {
             Emphasis::Selected => (SELECTED_MARKER, Style::Strong, Style::Plain),
+            Emphasis::Unselected if row.is_pinned => (PINNED_MARKER, Style::Plain, Style::Dim),
             Emphasis::Unselected => (UNSELECTED_MARKER, Style::Plain, Style::Dim),
         };
         // Each cell's start in the search text, which is the cells joined by single spaces.
@@ -687,6 +692,7 @@ mod tests {
             jumps: jumps.iter().map(ToString::to_string).collect(),
             name: None,
             tags: Vec::new(),
+            pinned: false,
         }
     }
 
@@ -1066,6 +1072,20 @@ mod tests {
                 "  2/2",
             ]
         );
+    }
+
+    #[test]
+    fn pinned_rows_are_marked_unless_selected() {
+        let mut hosts = sample_hosts();
+        hosts[0].pinned = true;
+        hosts[1].pinned = true;
+        let state = state_for(&hosts);
+        let lines = Table::new(&hosts).render(&state, 3);
+        let markers: Vec<String> = lines[2..5]
+            .iter()
+            .map(|line| line_text(line).chars().take(2).collect())
+            .collect();
+        assert_eq!(markers, ["▸ ", "• ", "  "]);
     }
 
     #[test]
