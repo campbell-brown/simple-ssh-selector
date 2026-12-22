@@ -1,6 +1,8 @@
 # sss (simple SSH selector)
 
 [![CI](https://github.com/campbell-brown/simple-ssh-selector/actions/workflows/ci.yml/badge.svg)](https://github.com/campbell-brown/simple-ssh-selector/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/campbell-brown/simple-ssh-selector)](https://github.com/campbell-brown/simple-ssh-selector/releases/latest)
+[![License](https://img.shields.io/github/license/campbell-brown/simple-ssh-selector)](LICENSE)
 
 sss lists the hosts in your `~/.ssh/config` and runs `ssh` for the one you pick.
 Type to filter the list, then press Enter.
