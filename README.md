@@ -140,12 +140,13 @@ ssh reads these lines as comments, so they never change how ssh connects.
 | --- | --- | --- |
 | `#sss Name` | Any text, to the end of the line. Double quotes around it are optional. | Shows the text in the Name column. |
 | `#sss Tags` | Tags separated by spaces, commas or both. | Shows the tags in the Tags column, separated by commas. |
-| `#sss Hidden` | `yes` or `no`. | `yes` leaves the host out of the list. `ssh` still works for it. |
-| `#sss Pinned` | `yes` or `no`. | `yes` lists the host at the top, marked with `•`. Pinned hosts keep their config file order. |
+| `#sss Hidden` | `yes` or `no` (the default). | `yes` leaves the host out of the list. `ssh` still works for it. |
+| `#sss Pinned` | `yes` or `no` (the default). | `yes` lists the host at the top, marked with `•`. Pinned hosts keep their config file order. |
 
 - Like ssh's own settings, a `#sss` line applies to every host its `Host` line matches, including wildcards such as `Host git-*`.
   If more than one block sets the same thing for a host, the first one in the file wins.
-  So to keep one `git-` host listed while `Host git-*` hides the rest, put `#sss Hidden no` in its own block, above the `Host git-*` block.
+  So you only need `no` to undo a `yes` from a wildcard block.
+  For example, to keep one `git-` host listed while `Host git-*` hides the rest, put `#sss Hidden no` in its own block, above the `Host git-*` block.
 - The filter searches names and tags.
 - When you type a filter, the best match comes first, pinned or not.
 - A host that is both pinned and hidden stays hidden.
