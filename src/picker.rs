@@ -522,7 +522,8 @@ impl Table {
         lines.extend(row_lines);
 
         let hidden = if self.hidden_count > 0 {
-            format!(" ({} hidden)", self.hidden_count)
+            // The plus shows these are on top of the count, not some of the hosts in it.
+            format!(" (+{} hidden)", self.hidden_count)
         } else {
             String::new()
         };
@@ -988,7 +989,7 @@ mod tests {
         let mut table = Table::new(&hosts);
         assert_eq!(line_text(&table.render(&state, 3)[5]), "  3/3");
         table.hidden_count = 5;
-        assert_eq!(line_text(&table.render(&state, 3)[5]), "  3/3 (5 hidden)");
+        assert_eq!(line_text(&table.render(&state, 3)[5]), "  3/3 (+5 hidden)");
     }
 
     #[test]

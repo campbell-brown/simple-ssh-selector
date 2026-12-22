@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## Unreleased
 
 - The picker no longer flickers when it redraws.
+- The bottom line shows hidden hosts as `(+5 hidden)`, so they don't read as part of the count.
 
 ## 1.1.0 (2026-12-22)
 
