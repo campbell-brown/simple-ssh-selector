@@ -1,13 +1,17 @@
 //! Hands the terminal over to `ssh` for the chosen host.
 
 use std::io;
+use std::path::Path;
 use std::process::{Command, ExitCode};
 
-/// Runs `ssh` for `alias`.
+/// Runs `ssh` for `alias`, reading `config` instead of `~/.ssh/config` if it is given.
 /// On Windows it returns ssh's exit code. On Unix it returns only if ssh could not start.
-/// ssh reads the alias's settings from the config itself, so only the alias is passed.
-pub fn ssh(alias: &str) -> io::Result<ExitCode> {
+/// ssh reads the alias's settings from the config itself, so only the alias, and the config file if one is given, is passed.
+pub fn ssh(alias: &str, config: Option<&Path>) -> io::Result<ExitCode> {
     let mut command = Command::new("ssh");
+    if let Some(config) = config {
+        command.arg("-F").arg(config);
+    }
     // `--` stops an alias that starts with `-` from being read as an option.
     command.arg("--").arg(alias);
     run(command)

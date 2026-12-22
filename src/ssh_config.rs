@@ -52,8 +52,9 @@ impl Host {
     }
 }
 
-pub fn default_path() -> Option<PathBuf> {
-    dirs::home_dir().map(|home| home.join(".ssh").join("config"))
+/// The folder that holds the user's ssh files, `~/.ssh`.
+pub fn ssh_dir() -> Option<PathBuf> {
+    dirs::home_dir().map(|home| home.join(".ssh"))
 }
 
 /// The hosts sss lists, and problems found in sss settings.
@@ -64,12 +65,13 @@ pub struct Config {
 }
 
 /// Reads the hosts from the config file at `path`, following its `Include` directives.
-pub fn load(path: &Path) -> io::Result<Config> {
+/// Relative `Include` paths are read from `ssh_dir`, which is `~/.ssh` outside tests.
+/// OpenSSH does the same for every user config, including one given with `ssh -F`.
+pub fn load(path: &Path, ssh_dir: &Path) -> io::Result<Config> {
     let text = fs::read_to_string(path)?;
-    // OpenSSH reads relative Include paths in a user config from ~/.ssh, which is the config file's folder.
     let context = FileContext {
         path,
-        ssh_dir: path.parent().unwrap_or(Path::new(".")),
+        ssh_dir,
         depth: 0,
         enclosing: Vec::new(),
     };
@@ -165,7 +167,7 @@ impl Block {
     }
 }
 
-/// Where a config file sits: its folder for relative includes, how deeply it is included, and by which block.
+/// Where a config file sits: the `~/.ssh` folder for relative includes, how deeply it is included, and by which block.
 struct FileContext<'a> {
     /// The file itself, for warnings.
     path: &'a Path,
@@ -875,9 +877,30 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, contents).unwrap();
         }
-        let config = load(&ssh_dir.join("config")).unwrap();
+        let config = load(&ssh_dir.join("config"), &ssh_dir).unwrap();
         fs::remove_dir_all(&ssh_dir).unwrap();
         config.hosts
+    }
+
+    #[test]
+    fn relative_includes_are_read_from_the_ssh_folder_for_any_config() {
+        let root =
+            std::env::temp_dir().join(format!("sss-test-other-config-{}", std::process::id()));
+        let ssh_dir = root.join("ssh");
+        let other_dir = root.join("elsewhere");
+        fs::create_dir_all(&ssh_dir).unwrap();
+        fs::create_dir_all(&other_dir).unwrap();
+        fs::write(ssh_dir.join("extra"), "Host from-ssh-folder\n").unwrap();
+        fs::write(other_dir.join("extra"), "Host from-config-folder\n").unwrap();
+        fs::write(other_dir.join("config"), "Include extra\n").unwrap();
+        let config = load(&other_dir.join("config"), &ssh_dir).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+        let aliases: Vec<&str> = config
+            .hosts
+            .iter()
+            .map(|host| host.alias.as_str())
+            .collect();
+        assert_eq!(aliases, ["from-ssh-folder"]);
     }
 
     #[test]

@@ -87,7 +87,14 @@ The bottom line shows how many hosts match, out of all your hosts.
 > [!NOTE]
 > While sss is open, it takes the mouse from the terminal, so the wheel moves the selection instead of scrolling the terminal.
 
-Run `sss --help` to see its options.
+To use another ssh config instead of `~/.ssh/config`, give it with `-F`, as you would to ssh.
+sss reads that file and passes it on to `ssh`:
+
+```bash
+sss -F ~/work/ssh_config
+```
+
+Run `sss --help` to see all options.
 
 ### Filtering
 
@@ -106,7 +113,8 @@ A word can start with a symbol to change how it matches:
 
 ## How sss reads your config
 
-- sss reads `~/.ssh/config` and every file it pulls in with `Include`.
+- sss reads `~/.ssh/config`, or the file given with `-F`, and every file it pulls in with `Include`.
+  As in OpenSSH, `Include` paths that are not absolute are looked up in `~/.ssh`.
 - Each `Host` alias is listed, except patterns with wildcards such as `Host *`, and hosts hidden with `#sss Hidden yes`.
 - For each host, sss reads only `HostName`, `User`, `Port`, `ProxyJump` and `ProxyCommand`, plus its own [settings](#settings-for-sss).
 - Settings in wildcard blocks such as `Host *` also apply, and as in OpenSSH, the first value found for each setting wins.
