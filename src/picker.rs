@@ -6,7 +6,7 @@
 use std::io::{self, Stdout, Write};
 use std::time::{Duration, Instant};
 
-use crossterm::cursor::{self, MoveTo, MoveUp};
+use crossterm::cursor::{self, Hide, MoveTo, MoveUp, Show};
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
     KeyModifiers, MouseButton, MouseEventKind,
@@ -585,48 +585,58 @@ impl InlineScreen {
         Ok(())
     }
 
+    /// Redraws the picker without flicker.
+    /// The whole frame is built first and written at once, because standard output would otherwise
+    /// send it to the terminal in pieces of about 1 KB, and the terminal could show half a frame.
+    /// Each line is written over the old one rather than blanked first, and the cursor is hidden while drawing.
     fn draw(&mut self, lines: &[Line], cursor_column: usize) -> io::Result<()> {
         let (terminal_columns, _) = terminal::size()?;
+        let width = usize::from(terminal_columns);
+        let mut frame = Vec::new();
+        queue!(frame, Hide)?;
         for (line_offset, line) in (0u16..).zip(lines.iter().take(self.height)) {
-            queue!(
-                self.out,
-                MoveTo(0, self.top + line_offset),
-                Clear(ClearType::CurrentLine)
-            )?;
-            self.queue_line(line, usize::from(terminal_columns))?;
+            queue!(frame, MoveTo(0, self.top + line_offset))?;
+            let used_width = queue_line(&mut frame, line, width)?;
+            // A full line is left alone: at the last column, clearing would erase its last character.
+            if used_width < width {
+                queue!(frame, Clear(ClearType::UntilNewLine))?;
+            }
         }
         let cursor_column = u16::try_from(cursor_column).unwrap_or(u16::MAX);
         queue!(
-            self.out,
+            frame,
             MoveTo(
                 cursor_column.min(terminal_columns.saturating_sub(1)),
                 self.top
-            )
+            ),
+            Show
         )?;
+        self.out.write_all(&frame)?;
         self.out.flush()
     }
+}
 
-    /// Writes the line cut to `width` terminal cells, grouping characters with the same style.
-    /// The selected line is filled to `width` with its background.
-    fn queue_line(&mut self, line: &Line, width: usize) -> io::Result<()> {
-        let visible = &line.characters[..fitting_length(&line.characters, width)];
-        for run in visible.chunk_by(|(_, left_style), (_, right_style)| left_style == right_style) {
-            let text: String = run.iter().map(|(character, _)| *character).collect();
-            queue!(
-                self.out,
-                PrintStyledContent(run[0].1.apply(text, line.is_selected))
-            )?;
-        }
-        if line.is_selected {
-            let used_width: usize = visible
-                .iter()
-                .map(|(character, _)| character.width().unwrap_or(0))
-                .sum();
-            let fill = " ".repeat(width.saturating_sub(used_width));
-            queue!(self.out, PrintStyledContent(Style::Plain.apply(fill, true)))?;
-        }
-        Ok(())
+/// Writes `line` cut to `width` terminal cells, grouping characters with the same style, and returns the cells used.
+/// The selected line is filled to `width` with its background.
+fn queue_line(out: &mut impl Write, line: &Line, width: usize) -> io::Result<usize> {
+    let visible = &line.characters[..fitting_length(&line.characters, width)];
+    for run in visible.chunk_by(|(_, left_style), (_, right_style)| left_style == right_style) {
+        let text: String = run.iter().map(|(character, _)| *character).collect();
+        queue!(
+            out,
+            PrintStyledContent(run[0].1.apply(text, line.is_selected))
+        )?;
     }
+    let used_width: usize = visible
+        .iter()
+        .map(|(character, _)| character.width().unwrap_or(0))
+        .sum();
+    if line.is_selected {
+        let fill = " ".repeat(width.saturating_sub(used_width));
+        queue!(out, PrintStyledContent(Style::Plain.apply(fill, true)))?;
+        return Ok(width);
+    }
+    Ok(used_width)
 }
 
 /// How many characters of `line` fit in `width` terminal cells. Wide characters such as CJK and emoji take two.
@@ -644,7 +654,8 @@ impl Drop for InlineScreen {
     /// Erases the picker, and gives the mouse back to the terminal and turns raw mode off.
     /// After a panic the picker is left in place instead, because the panic message has been printed over it.
     fn drop(&mut self) {
-        let _ = execute!(self.out, DisableMouseCapture);
+        // `draw` shows the cursor again at its end, but a failed write could leave it hidden.
+        let _ = execute!(self.out, DisableMouseCapture, Show);
         let _ = terminal::disable_raw_mode();
         if std::thread::panicking() {
             let below_picker = usize::from(self.top) + self.height;
