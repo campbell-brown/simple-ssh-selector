@@ -4,7 +4,9 @@ All notable changes to sss are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+<!-- ## Unreleased -->
+
+## 1.1.1 (2026-12-22)
 
 - The picker no longer flickers when it redraws.
 - The bottom line shows hidden hosts as `(+5 hidden)`, so they don't read as part of the count.
