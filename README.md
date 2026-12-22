@@ -50,6 +50,15 @@ Clone this repository, then run this in its folder:
 cargo install --path .
 ```
 
+### Uninstall
+
+- Linux and macOS: delete `~/.local/bin/sss`.
+- Windows: close any ssh sessions started from sss, because Windows cannot delete a running program.
+  Then delete the `%LOCALAPPDATA%\Programs\sss` folder and remove it from your `PATH` in "Edit environment variables for your account".
+- From source: run `cargo uninstall sss`.
+
+This leaves the history file in place. See [Recent hosts](#recent-hosts) for where it is.
+
 ## Usage
 
 Start sss from your terminal:

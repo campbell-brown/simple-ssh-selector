@@ -1,5 +1,15 @@
 # Contributing
 
+## Running from source
+
+To build and run the code in this repository instead of an installed sss, run this in its folder:
+
+```bash
+cargo run
+```
+
+Put arguments after `--`, such as `cargo run -- --help`.
+
 ## Checks
 
 CI runs these on every push to `main` and every pull request, so run them before pushing:
