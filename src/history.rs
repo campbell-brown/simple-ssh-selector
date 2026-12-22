@@ -64,6 +64,8 @@ mod tests {
             user: None,
             port: None,
             jumps: Vec::new(),
+            name: None,
+            tags: Vec::new(),
         }
     }
 

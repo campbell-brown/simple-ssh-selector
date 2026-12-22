@@ -3,6 +3,9 @@
 //! This is not a full OpenSSH parser.
 //! It reads only what the picker shows: each concrete `Host` alias, and its `HostName`, `User`, `Port`, `ProxyJump` and `ProxyCommand`.
 //! It follows OpenSSH's rules for which settings apply to a host, which are in its `readconf.c`, except that `Match` blocks are ignored.
+//!
+//! It also reads sss's own settings, written as `#sss Keyword value` lines.
+//! ssh reads those lines as comments, and sss applies them by the same rules as ssh's own settings.
 
 use std::fs;
 use std::io;
@@ -11,6 +14,8 @@ use std::path::{Path, PathBuf};
 /// OpenSSH stops following nested `Include` directives at this depth (`READCONF_MAX_DEPTH` in its `readconf.c`).
 const INCLUDE_DEPTH_LIMIT: usize = 16;
 const DEFAULT_SSH_PORT: &str = "22";
+/// Starts a line that holds an sss setting, in any case. ssh reads the line as a comment.
+const SSS_SETTING_PREFIX: &str = "#sss";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
@@ -24,6 +29,10 @@ pub struct Host {
     pub port: Option<String>,
     /// Jump hosts in connection order, first hop first.
     pub jumps: Vec<String>,
+    /// From `#sss Name`.
+    pub name: Option<String>,
+    /// From `#sss Tags`.
+    pub tags: Vec<String>,
 }
 
 impl Host {
@@ -47,16 +56,29 @@ pub fn default_path() -> Option<PathBuf> {
     dirs::home_dir().map(|home| home.join(".ssh").join("config"))
 }
 
+/// The hosts sss lists, and problems found in sss settings.
+pub struct Config {
+    pub hosts: Vec<Host>,
+    /// Each names the file and line, such as `/home/me/.ssh/config line 12: unknown sss setting "hiden"`.
+    pub warnings: Vec<String>,
+}
+
 /// Reads the hosts from the config file at `path`, following its `Include` directives.
-pub fn load(path: &Path) -> io::Result<Vec<Host>> {
+pub fn load(path: &Path) -> io::Result<Config> {
     let text = fs::read_to_string(path)?;
     // OpenSSH reads relative Include paths in a user config from ~/.ssh, which is the config file's folder.
     let context = FileContext {
+        path,
         ssh_dir: path.parent().unwrap_or(Path::new(".")),
         depth: 0,
         enclosing: Vec::new(),
     };
-    Ok(parse_hosts(&parse_blocks(&text, &context)))
+    let mut warnings = Vec::new();
+    let blocks = parse_blocks(&text, &context, &mut warnings);
+    Ok(Config {
+        hosts: parse_hosts(&blocks),
+        warnings,
+    })
 }
 
 /// One `Keyword value` line. The keyword is lowercase because OpenSSH keywords are case-insensitive.
@@ -64,14 +86,28 @@ pub fn load(path: &Path) -> io::Result<Vec<Host>> {
 struct Directive {
     keyword: String,
     value: String,
+    /// Whether this is an sss setting from a `#sss` line, rather than an ssh one.
+    is_sss: bool,
+    /// Counted from 1, for warnings.
+    line_number: usize,
 }
 
 fn parse_directives(text: &str) -> Vec<Directive> {
-    text.lines().filter_map(parse_directive).collect()
+    text.lines()
+        .zip(1..)
+        .filter_map(|(line, line_number)| parse_directive(line, line_number))
+        .collect()
 }
 
-fn parse_directive(line: &str) -> Option<Directive> {
+fn parse_directive(line: &str, line_number: usize) -> Option<Directive> {
     let line = line.trim();
+    let sss_setting = line
+        .get(..SSS_SETTING_PREFIX.len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case(SSS_SETTING_PREFIX))
+        .map(|_| &line[SSS_SETTING_PREFIX.len()..])
+        .filter(|rest| rest.starts_with(char::is_whitespace));
+    let is_sss = sss_setting.is_some();
+    let line = sss_setting.map_or(line, str::trim_start);
     if line.is_empty() || line.starts_with('#') {
         return None;
     }
@@ -85,6 +121,8 @@ fn parse_directive(line: &str) -> Option<Directive> {
     Some(Directive {
         keyword: keyword.to_lowercase(),
         value: value.to_string(),
+        is_sss,
+        line_number,
     })
 }
 
@@ -129,6 +167,8 @@ impl Block {
 
 /// Where a config file sits: its folder for relative includes, how deeply it is included, and by which block.
 struct FileContext<'a> {
+    /// The file itself, for warnings.
+    path: &'a Path,
     ssh_dir: &'a Path,
     depth: usize,
     /// The conditions of the block that holds the `Include` line for this file.
@@ -143,15 +183,27 @@ impl FileContext<'_> {
     }
 }
 
-fn parse_blocks(text: &str, context: &FileContext) -> Vec<Block> {
+fn parse_blocks(text: &str, context: &FileContext, warnings: &mut Vec<String>) -> Vec<Block> {
     // Settings before the first Host or Match line belong to the block that included this file.
     // In the top-level file there is no such block, so they apply to every host.
     let mut blocks = vec![Block::new(context.enclosing.clone())];
     for directive in parse_directives(text) {
-        let conditions = match directive.keyword.as_str() {
-            "host" => context.with_condition(Condition::Host(split_arguments(&directive.value))),
-            "match" => context.with_condition(Condition::Match),
-            "include" => {
+        if directive.is_sss
+            && let Err(problem) = parse_sss_value(&directive)
+        {
+            let path = context.path.display();
+            let warning = format!("{path} line {}: {problem}", directive.line_number);
+            // A file included twice would otherwise give the same warning twice.
+            if !warnings.contains(&warning) {
+                warnings.push(warning);
+            }
+        }
+        let conditions = match (directive.is_sss, directive.keyword.as_str()) {
+            (false, "host") => {
+                context.with_condition(Condition::Host(split_arguments(&directive.value)))
+            }
+            (false, "match") => context.with_condition(Condition::Match),
+            (false, "include") => {
                 let current_conditions = blocks
                     .last()
                     .map_or_default(|block| block.conditions.clone());
@@ -159,6 +211,7 @@ fn parse_blocks(text: &str, context: &FileContext) -> Vec<Block> {
                     &directive.value,
                     context,
                     &current_conditions,
+                    warnings,
                 ));
                 // OpenSSH goes back to the including block after an Include, so later settings still belong to it.
                 current_conditions
@@ -181,22 +234,86 @@ fn include_blocks(
     value: &str,
     context: &FileContext,
     current_conditions: &[Condition],
+    warnings: &mut Vec<String>,
 ) -> Vec<Block> {
+    let mut blocks = Vec::new();
     if context.depth >= INCLUDE_DEPTH_LIMIT {
-        return Vec::new();
+        return blocks;
     }
-    let included_context = FileContext {
-        ssh_dir: context.ssh_dir,
-        depth: context.depth + 1,
-        enclosing: current_conditions.to_vec(),
-    };
-    include_paths(value, context.ssh_dir)
-        .iter()
+    for path in include_paths(value, context.ssh_dir) {
         // OpenSSH skips an Include that matches no files, and reports an error for a file it cannot read.
         // sss skips both, so one bad file does not hide every host.
-        .filter_map(|path| fs::read_to_string(path).ok())
-        .flat_map(|text| parse_blocks(&text, &included_context))
-        .collect()
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let included_context = FileContext {
+            path: &path,
+            ssh_dir: context.ssh_dir,
+            depth: context.depth + 1,
+            enclosing: current_conditions.to_vec(),
+        };
+        blocks.extend(parse_blocks(&text, &included_context, warnings));
+    }
+    blocks
+}
+
+/// The value of a `#sss` line.
+enum SssValue {
+    Hidden(bool),
+    Name(String),
+    Tags(Vec<String>),
+}
+
+/// Reads an sss setting's value, or says what is wrong with it.
+fn parse_sss_value(directive: &Directive) -> Result<SssValue, String> {
+    let keyword = directive.keyword.as_str();
+    let value = directive.value.as_str();
+    let needs_value = || format!("sss setting \"{keyword}\" needs a value");
+    match keyword {
+        "" => Err("sss setting has no name".to_string()),
+        "hidden" => match split_arguments(value).first() {
+            None => Err(needs_value()),
+            Some(argument) => parse_yes_no(argument)
+                .map(SssValue::Hidden)
+                .ok_or_else(|| "sss setting \"hidden\" must be yes or no".to_string()),
+        },
+        // The rest of the line is the name, so an apostrophe in it is kept. Surrounding double quotes are optional.
+        "name" => {
+            let name = value
+                .strip_prefix('"')
+                .and_then(|inside| inside.strip_suffix('"'))
+                .unwrap_or(value);
+            if name.trim().is_empty() {
+                Err(needs_value())
+            } else {
+                Ok(SssValue::Name(name.to_string()))
+            }
+        }
+        // Tags may be separated by spaces, commas or both.
+        "tags" => {
+            let tags: Vec<String> = value
+                .split(|character: char| character == ',' || character.is_whitespace())
+                .filter(|tag| !tag.is_empty())
+                .map(str::to_string)
+                .collect();
+            if tags.is_empty() {
+                Err(needs_value())
+            } else {
+                Ok(SssValue::Tags(tags))
+            }
+        }
+        _ => Err(format!("unknown sss setting \"{keyword}\"")),
+    }
+}
+
+fn parse_yes_no(value: &str) -> Option<bool> {
+    if value.eq_ignore_ascii_case("yes") {
+        Some(true)
+    } else if value.eq_ignore_ascii_case("no") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 fn include_paths(value: &str, ssh_dir: &Path) -> Vec<PathBuf> {
@@ -245,18 +362,24 @@ fn is_file_name_match(path: &Path, file_pattern: &str) -> bool {
         .is_some_and(|name| glob_matches(file_pattern, name))
 }
 
+/// The hosts to list, leaving out those with `#sss Hidden yes`.
 fn parse_hosts(blocks: &[Block]) -> Vec<Host> {
     concrete_aliases(blocks)
         .into_iter()
-        .map(|alias| {
+        .filter_map(|alias| {
             let settings = resolve_settings(blocks, &alias);
-            Host {
+            if settings.hidden == Some(true) {
+                return None;
+            }
+            Some(Host {
                 jumps: jump_chain(blocks, &alias),
                 host_name: settings.host_name,
                 user: settings.user,
                 port: settings.port,
+                name: settings.name,
+                tags: settings.tags.unwrap_or_default(),
                 alias,
-            }
+            })
         })
         .collect()
 }
@@ -308,6 +431,9 @@ struct Settings {
     user: Option<String>,
     port: Option<String>,
     proxy: Option<Proxy>,
+    hidden: Option<bool>,
+    name: Option<String>,
+    tags: Option<Vec<String>>,
 }
 
 /// `ProxyJump` and `ProxyCommand` share one setting in OpenSSH: whichever is set first wins.
@@ -319,6 +445,16 @@ enum Proxy {
 
 impl Settings {
     fn apply_if_unset(&mut self, directive: &Directive) {
+        if directive.is_sss {
+            // A bad sss setting is skipped, so a later block can still set it. `parse_blocks` warns about it.
+            match parse_sss_value(directive) {
+                Ok(SssValue::Hidden(hidden)) => set_if_unset(&mut self.hidden, Some(hidden)),
+                Ok(SssValue::Name(name)) => set_if_unset(&mut self.name, Some(name)),
+                Ok(SssValue::Tags(tags)) => set_if_unset(&mut self.tags, Some(tags)),
+                Err(_) => {}
+            }
+            return;
+        }
         let first_argument = split_arguments(&directive.value).into_iter().next();
         let slot = match directive.keyword.as_str() {
             "hostname" => &mut self.host_name,
@@ -465,13 +601,23 @@ fn glob_matches(pattern: &str, text: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn hosts_from(text: &str) -> Vec<Host> {
+    fn config_from(text: &str) -> Config {
         let context = FileContext {
+            path: Path::new("config"),
             ssh_dir: Path::new("."),
             depth: 0,
             enclosing: Vec::new(),
         };
-        parse_hosts(&parse_blocks(text, &context))
+        let mut warnings = Vec::new();
+        let blocks = parse_blocks(text, &context, &mut warnings);
+        Config {
+            hosts: parse_hosts(&blocks),
+            warnings,
+        }
+    }
+
+    fn hosts_from(text: &str) -> Vec<Host> {
+        config_from(text).hosts
     }
 
     fn aliases_from(text: &str) -> Vec<String> {
@@ -492,6 +638,8 @@ mod tests {
                 user: Some("deploy".to_string()),
                 port: Some("2222".to_string()),
                 jumps: Vec::new(),
+                name: None,
+                tags: Vec::new(),
             }]
         );
     }
@@ -579,6 +727,8 @@ mod tests {
             user: Some("deploy".to_string()),
             port: Some("2222".to_string()),
             jumps: Vec::new(),
+            name: None,
+            tags: Vec::new(),
         };
         assert_eq!(host.destination(), "deploy@web.example.com:2222");
     }
@@ -591,6 +741,8 @@ mod tests {
             user: None,
             port: Some("22".to_string()),
             jumps: Vec::new(),
+            name: None,
+            tags: Vec::new(),
         };
         assert_eq!(host.destination(), "web");
     }
@@ -622,6 +774,89 @@ mod tests {
     }
 
     #[test]
+    fn reads_sss_name_and_tags() {
+        let text = "Host db\n  #sss Name \"Production database\"\n  #sss Tags server, prod  eu\n";
+        let host = &hosts_from(text)[0];
+        assert_eq!(host.name.as_deref(), Some("Production database"));
+        assert_eq!(host.tags, ["server", "prod", "eu"]);
+    }
+
+    #[test]
+    fn name_quotes_are_optional() {
+        let host = &hosts_from("Host db\n  #sss Name Production database\n")[0];
+        assert_eq!(host.name.as_deref(), Some("Production database"));
+    }
+
+    #[test]
+    fn name_keeps_apostrophes() {
+        let host = &hosts_from("Host laptop\n  #sss Name Bob's laptop\n")[0];
+        assert_eq!(host.name.as_deref(), Some("Bob's laptop"));
+    }
+
+    #[test]
+    fn hidden_hosts_are_left_out() {
+        let text = "Host web scm:a\nHost scm:*\n  #sss Hidden yes\n";
+        assert_eq!(aliases_from(text), ["web"]);
+    }
+
+    #[test]
+    fn sss_settings_follow_first_value_wins() {
+        let text = "Host scm:keep\n  #sss Hidden no\n  #sss Tags mine\nHost scm:*\n  #sss Hidden yes\nHost *\n  #sss Tags all\n";
+        let hosts = hosts_from(text);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].tags, ["mine"]);
+    }
+
+    #[test]
+    fn sss_settings_before_first_host_apply_to_all() {
+        let host = &hosts_from("#sss Tags everyone\nHost web\n")[0];
+        assert_eq!(host.tags, ["everyone"]);
+    }
+
+    #[test]
+    fn sss_settings_are_case_insensitive_and_accept_equals() {
+        let host = &hosts_from("Host web\n  #SSS NAME=Web server\n  #Sss tags = a\n")[0];
+        assert_eq!(host.name.as_deref(), Some("Web server"));
+        assert_eq!(host.tags, ["a"]);
+    }
+
+    #[test]
+    fn other_comments_are_not_sss_settings() {
+        let text = "Host web\n  #ssss Name nope\n  #sssName nope\n  # sss Name nope\n";
+        let config = config_from(text);
+        assert_eq!(config.hosts[0].name, None);
+        assert_eq!(config.warnings, Vec::<String>::new());
+    }
+
+    #[test]
+    fn sss_lines_cannot_start_a_host_block() {
+        let text = "Host web\n  #sss Host other\n  User deploy\n";
+        let config = config_from(text);
+        assert_eq!(config.hosts.len(), 1);
+        assert_eq!(config.hosts[0].user.as_deref(), Some("deploy"));
+        assert_eq!(
+            config.warnings,
+            ["config line 2: unknown sss setting \"host\""]
+        );
+    }
+
+    #[test]
+    fn warns_about_bad_sss_settings_with_line_numbers() {
+        let text = "Host web\n  #sss Hiden yes\n  #sss Hidden maybe\n  #sss Tags ,\n  #sss =x\n";
+        let config = config_from(text);
+        assert_eq!(
+            config.warnings,
+            [
+                "config line 2: unknown sss setting \"hiden\"",
+                "config line 3: sss setting \"hidden\" must be yes or no",
+                "config line 4: sss setting \"tags\" needs a value",
+                "config line 5: sss setting has no name",
+            ]
+        );
+        assert_eq!(config.hosts.len(), 1);
+    }
+
+    #[test]
     fn glob_matching() {
         assert!(glob_matches("*", ""));
         assert!(glob_matches("*.internal", "db.internal"));
@@ -640,9 +875,9 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, contents).unwrap();
         }
-        let hosts = load(&ssh_dir.join("config")).unwrap();
+        let config = load(&ssh_dir.join("config")).unwrap();
         fs::remove_dir_all(&ssh_dir).unwrap();
-        hosts
+        config.hosts
     }
 
     #[test]

@@ -31,14 +31,18 @@ fn main() -> ExitCode {
 
 fn run() -> Result<ExitCode, Box<dyn Error>> {
     let config_path = ssh_config::default_path().ok_or("cannot find the home folder")?;
-    let hosts = ssh_config::load(&config_path)
+    let config = ssh_config::load(&config_path)
         .map_err(|error| format!("cannot read {}: {error}", config_path.display()))?;
-    if hosts.is_empty() {
+    // A mistake in an sss setting is reported but does not stop the picker, because the hosts still work.
+    for warning in &config.warnings {
+        eprintln!("sss: {warning}");
+    }
+    if config.hosts.is_empty() {
         return Err(format!("no hosts found in {}", config_path.display()).into());
     }
     let history_path = history::default_path();
     let recent = history_path.as_deref().map_or_default(load_history);
-    let hosts = history::order_by_recent(hosts, &recent);
+    let hosts = history::order_by_recent(config.hosts, &recent);
 
     let Some(chosen) = picker::pick(&hosts)? else {
         return Ok(ExitCode::SUCCESS);

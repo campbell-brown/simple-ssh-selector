@@ -7,15 +7,17 @@ Type to filter the list, then press Enter.
 
 ```text
 >
-▸ prod-db   admin@10.0.4.12  via jump-1
+  Host      Destination      Via
+▸ prod-db   admin@10.0.4.12  jump-1
   prod-web  deploy@10.0.2.5
-  prod-api  admin@10.9.0.7   via jump-1 → jump-2
+  prod-api  admin@10.9.0.7   jump-1 → jump-2
   3/3
 ```
 
 - It opens in a few lines below your prompt and erases itself when it closes, so your scrollback stays as it was.
 - When the filter is empty, hosts you picked recently are listed first.
 - Hosts that connect through jump hosts (`ProxyJump`) show the route ssh takes, in order.
+- You can name, tag and hide hosts with [settings for sss](#settings-for-sss) in your ssh config.
 
 ## Install
 
@@ -67,7 +69,7 @@ Start sss from your terminal:
 sss
 ```
 
-The top line is the filter.
+The top line is the filter, and the line below it names the columns.
 The bottom line shows how many hosts match, out of all your hosts.
 
 | Key | Action |
@@ -86,7 +88,7 @@ Run `sss --help` to see its options.
 ### Filtering
 
 The filter matches letters in order, even with gaps between them, so `pdb` finds `prod-db`.
-It searches each host's alias, user, host name, port and jump hosts.
+It searches everything shown in each row.
 While you type, the best matches are listed first.
 
 Words separated by spaces must each match.
@@ -101,12 +103,55 @@ A word can start with a symbol to change how it matches:
 ## How sss reads your config
 
 - sss reads `~/.ssh/config` and every file it pulls in with `Include`.
-- Each `Host` alias is listed, except patterns with wildcards such as `Host *`.
-- For each host, sss reads only `HostName`, `User`, `Port`, `ProxyJump` and `ProxyCommand`.
+- Each `Host` alias is listed, except patterns with wildcards such as `Host *`, and hosts hidden with `#sss Hidden yes`.
+- For each host, sss reads only `HostName`, `User`, `Port`, `ProxyJump` and `ProxyCommand`, plus its own [settings](#settings-for-sss).
 - Settings in wildcard blocks such as `Host *` also apply, and as in OpenSSH, the first value found for each setting wins.
 - Hosts that use `ProxyCommand` show no jump hosts, because the command decides how to connect.
 - `Match` blocks are ignored, because some of their conditions depend on the network or run commands.
 - The system-wide config file is not read.
+
+## Settings for sss
+
+You can give a host settings that only sss reads, as `#sss` lines inside its `Host` block.
+ssh reads these lines as comments, so they never change how ssh connects.
+
+```ssh-config
+Host prod-db
+    #sss Name "Production database"
+    #sss Tags server, prod
+    HostName 10.0.4.12
+    User admin
+    ProxyJump jump-1
+
+Host prod-web
+    #sss Tags server
+    HostName 10.0.2.5
+    User deploy
+
+Host scm:*
+    #sss Hidden yes
+```
+
+```text
+>
+  Host      Name                 Destination      Via     Tags
+▸ prod-db   Production database  admin@10.0.4.12  jump-1  server, prod
+  prod-web                       deploy@10.0.2.5          server
+  2/2
+```
+
+| Setting | What it does |
+| --- | --- |
+| `#sss Name <text>` | Shows the rest of the line in the Name column. Quotes are optional. |
+| `#sss Tags <tags>` | Shows the tags in the Tags column. Separate them with spaces or commas. |
+| `#sss Hidden yes` | Leaves the host out of the list. `ssh` still works for it. |
+
+- The filter searches Name and Tags like the other columns.
+- A column appears only when at least one host has something in it.
+- These settings follow the same rules as ssh's own: a `#sss` line under a wildcard such as `Host scm:*` applies to every host it matches, and the first value found wins.
+  So `#sss Hidden no` in a host's own block keeps it listed, if that block comes before the wildcard block.
+- `#sss` and the setting names can be written in any case, such as `#SSS name`.
+- If sss does not understand a `#sss` line, it prints a warning with the file and line number, then opens as usual.
 
 ## Recent hosts
 

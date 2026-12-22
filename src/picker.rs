@@ -1,6 +1,6 @@
 //! The inline host picker.
 //!
-//! It draws a query line, the matching hosts and a match count below the shell prompt.
+//! It draws a query line, column titles, the matching hosts and a match count below the shell prompt.
 //! When it closes it erases itself, so the terminal scrollback is left as it was.
 
 use std::io::{self, Stdout, Write};
@@ -17,13 +17,18 @@ use crate::ssh_config::Host;
 
 /// Enough hosts to choose from at a glance without taking over a small terminal.
 const MAX_VISIBLE_ROWS: usize = 10;
-/// The query line above the rows, and the match count below them.
-const CHROME_LINES: usize = 2;
+/// The query line and column titles above the rows, and the match count below them.
+const CHROME_LINES: usize = 3;
 const PROMPT: &str = "> ";
 const SELECTED_MARKER: &str = "▸ ";
 const UNSELECTED_MARKER: &str = "  ";
 const COLUMN_GAP: &str = "  ";
 const JUMP_SEPARATOR: &str = " → ";
+const TAG_SEPARATOR: &str = ", ";
+const COLUMN_TITLES: [&str; COLUMN_COUNT] = ["Host", "Name", "Destination", "Via", "Tags"];
+const COLUMN_COUNT: usize = 5;
+/// Host and Name label the host, so they stand out more than the other columns.
+const LABEL_COLUMNS: usize = 2;
 
 /// Shows the picker and returns the chosen host, or `None` if the user quit.
 pub fn pick(hosts: &[Host]) -> io::Result<Option<&Host>> {
@@ -38,9 +43,12 @@ pub fn pick(hosts: &[Host]) -> io::Result<Option<&Host>> {
         match event::read()? {
             // Windows reports key releases too. Act only on presses and repeats.
             Event::Key(key) if key.kind != KeyEventKind::Release => match state.handle_key(key) {
-                Outcome::Continue => {}
                 Outcome::Quit => return Ok(None),
-                Outcome::Connect(row_index) => return Ok(Some(&hosts[row_index])),
+                // In a terminal too short to show any host, Enter would run ssh for a host the user cannot see.
+                Outcome::Connect(row_index) if visible_rows > 0 => {
+                    return Ok(Some(&hosts[row_index]));
+                }
+                Outcome::Continue | Outcome::Connect(_) => {}
             },
             Event::Resize(..) => screen.refit()?,
             _ => {}
@@ -48,30 +56,27 @@ pub fn pick(hosts: &[Host]) -> io::Result<Option<&Host>> {
     }
 }
 
-/// The text shown for one host. Its search text is these columns joined by spaces.
+/// The text shown for one host, one cell per column in `COLUMN_TITLES` order.
+/// Its search text is the cells joined by spaces, so a row matches only on text it shows.
 struct Row {
-    alias: String,
-    destination: String,
-    /// `via gw → bastion`, or empty when the host has no jump hosts.
-    via: String,
+    cells: [String; COLUMN_COUNT],
 }
 
 impl Row {
     fn new(host: &Host) -> Self {
-        let via = if host.jumps.is_empty() {
-            String::new()
-        } else {
-            format!("via {}", host.jumps.join(JUMP_SEPARATOR))
-        };
         Self {
-            alias: host.alias.clone(),
-            destination: host.destination(),
-            via,
+            cells: [
+                host.alias.clone(),
+                host.name.clone().unwrap_or_default(),
+                host.destination(),
+                host.jumps.join(JUMP_SEPARATOR),
+                host.tags.join(TAG_SEPARATOR),
+            ],
         }
     }
 
     fn search_text(&self) -> String {
-        format!("{} {} {}", self.alias, self.destination, self.via)
+        self.cells.join(" ")
     }
 }
 
@@ -182,6 +187,8 @@ enum Style {
     Accent,
     /// A character that matched the query.
     Highlight,
+    /// A column title. Nothing else is underlined, so titles do not look like row text.
+    Title,
 }
 
 impl Style {
@@ -192,6 +199,7 @@ impl Style {
             Style::Strong => text.bold(),
             Style::Accent => text.cyan(),
             Style::Highlight => text.cyan().bold(),
+            Style::Title => text.underlined(),
         }
     }
 }
@@ -206,61 +214,77 @@ enum Emphasis {
 
 /// Column widths fitted to every host, not only the matching ones, so columns stay put while typing.
 struct Columns {
-    alias_width: usize,
-    destination_width: usize,
+    widths: [usize; COLUMN_COUNT],
+    /// A column no host uses is left out. Host and Destination always have text, so they are always shown.
+    is_shown: [bool; COLUMN_COUNT],
 }
 
 impl Columns {
     fn fit(rows: &[Row]) -> Self {
-        let widest = |column: fn(&Row) -> &String| {
+        let widest_cell = |column: usize| {
             rows.iter()
-                .map(|row| column(row).width())
+                .map(|row| row.cells[column].width())
                 .max()
                 .unwrap_or(0)
         };
         Self {
-            alias_width: widest(|row| &row.alias),
-            destination_width: widest(|row| &row.destination),
+            widths: std::array::from_fn(|column| {
+                widest_cell(column).max(COLUMN_TITLES[column].width())
+            }),
+            is_shown: std::array::from_fn(|column| widest_cell(column) > 0),
         }
     }
 
+    fn render_titles(&self) -> Line {
+        let segments = COLUMN_TITLES.map(|title| Segment {
+            text: title,
+            search_start: 0,
+            style: Style::Title,
+        });
+        self.lay_out(UNSELECTED_MARKER, &segments, &[])
+    }
+
     fn render_row(&self, row: &Row, found: &Match, emphasis: Emphasis) -> Line {
-        let (marker, alias_style, detail_style) = match emphasis {
+        let (marker, label_style, detail_style) = match emphasis {
             Emphasis::Selected => (SELECTED_MARKER, Style::Strong, Style::Plain),
             Emphasis::Unselected => (UNSELECTED_MARKER, Style::Plain, Style::Dim),
         };
-        // Each column's start in the search text, which is the columns joined by single spaces.
-        let destination_start = row.alias.chars().count() + 1;
-        let via_start = destination_start + row.destination.chars().count() + 1;
-        let segments = [
-            Segment {
-                text: &row.alias,
-                search_start: 0,
-                width: self.alias_width,
-                style: alias_style,
-            },
-            Segment {
-                text: &row.destination,
-                search_start: destination_start,
-                width: self.destination_width,
-                style: detail_style,
-            },
-            Segment {
-                text: &row.via,
-                search_start: via_start,
-                width: 0,
-                style: detail_style,
-            },
-        ];
-        let mut line: Line = marker
-            .chars()
-            .map(|character| (character, Style::Accent))
-            .collect();
-        for (segment_index, segment) in segments.iter().enumerate() {
-            if segment_index > 0 {
+        // Each cell's start in the search text, which is the cells joined by single spaces.
+        let mut search_start = 0;
+        let segments: [Segment; COLUMN_COUNT] = std::array::from_fn(|column| {
+            let text = row.cells[column].as_str();
+            let segment = Segment {
+                text,
+                search_start,
+                style: if column < LABEL_COLUMNS {
+                    label_style
+                } else {
+                    detail_style
+                },
+            };
+            search_start += text.chars().count() + 1;
+            segment
+        });
+        self.lay_out(marker, &segments, &found.positions)
+    }
+
+    /// The marker, then each shown column padded to its width.
+    fn lay_out(&self, marker: &str, segments: &[Segment], matched_positions: &[u32]) -> Line {
+        let mut line = Line::new();
+        push_text(&mut line, marker, Style::Accent);
+        let shown_segments = segments
+            .iter()
+            .enumerate()
+            .filter(|&(column, _)| self.is_shown[column]);
+        for (shown_index, (column, segment)) in shown_segments.enumerate() {
+            if shown_index > 0 {
                 push_text(&mut line, COLUMN_GAP, Style::Plain);
             }
-            push_segment(&mut line, segment, &found.positions);
+            push_segment(&mut line, segment, self.widths[column], matched_positions);
+        }
+        // Padding at the end of a line shows nothing, so it is removed.
+        while line.last() == Some(&(' ', Style::Plain)) {
+            line.pop();
         }
         line
     }
@@ -269,12 +293,11 @@ impl Columns {
 struct Segment<'a> {
     text: &'a str,
     search_start: usize,
-    /// The column width in terminal cells. Narrower text is padded with spaces.
-    width: usize,
     style: Style,
 }
 
-fn push_segment(line: &mut Line, segment: &Segment, matched_positions: &[u32]) {
+/// Adds the segment's text, highlighting matched characters, then pads it to `width` terminal cells.
+fn push_segment(line: &mut Line, segment: &Segment, width: usize, matched_positions: &[u32]) {
     for (offset, character) in segment.text.chars().enumerate() {
         let search_position = u32::try_from(segment.search_start + offset).unwrap_or(u32::MAX);
         let style = if matched_positions.binary_search(&search_position).is_ok() {
@@ -284,7 +307,7 @@ fn push_segment(line: &mut Line, segment: &Segment, matched_positions: &[u32]) {
         };
         line.push((character, style));
     }
-    let padding = segment.width.saturating_sub(segment.text.width());
+    let padding = width.saturating_sub(segment.text.width());
     line.extend(std::iter::repeat_n((' ', Style::Plain), padding));
 }
 
@@ -305,13 +328,14 @@ impl Table {
         Self { rows, columns }
     }
 
-    /// Builds every line of the picker: the query, `visible_rows` rows, then the match count.
+    /// Builds every line of the picker: the query, the column titles, `visible_rows` rows, then the match count.
     fn render(&self, state: &PickerState, visible_rows: usize) -> Vec<Line> {
         let mut lines = Vec::with_capacity(visible_rows + CHROME_LINES);
         let mut query_line = Line::new();
         push_text(&mut query_line, PROMPT, Style::Accent);
         push_text(&mut query_line, &state.query, Style::Plain);
         lines.push(query_line);
+        lines.push(self.columns.render_titles());
 
         let mut row_lines: Vec<Line> = state
             .matches
@@ -464,7 +488,16 @@ mod tests {
             user: Some("admin".to_string()),
             port: None,
             jumps: jumps.iter().map(ToString::to_string).collect(),
+            name: None,
+            tags: Vec::new(),
         }
+    }
+
+    fn highlighted_text(line: &Line) -> String {
+        line.iter()
+            .filter(|(_, style)| *style == Style::Highlight)
+            .map(|(character, _)| *character)
+            .collect()
     }
 
     fn state_for(hosts: &[Host]) -> PickerState {
@@ -491,11 +524,7 @@ mod tests {
     }
 
     fn line_text(line: &Line) -> String {
-        line.iter()
-            .map(|(character, _)| *character)
-            .collect::<String>()
-            .trim_end()
-            .to_string()
+        line.iter().map(|(character, _)| *character).collect()
     }
 
     fn sample_hosts() -> Vec<Host> {
@@ -586,10 +615,11 @@ mod tests {
         assert_eq!(
             texts,
             [
-                ">",
+                "> ",
+                "  Host  Destination             Via",
                 "▸ web   admin@web.example.com",
-                "  db    admin@db.example.com    via bastion",
-                "  deep  admin@deep.example.com  via gw → bastion",
+                "  db    admin@db.example.com    bastion",
+                "  deep  admin@deep.example.com  gw → bastion",
                 "  3/3",
             ]
         );
@@ -601,8 +631,8 @@ mod tests {
         let mut state = state_for(&hosts);
         type_text(&mut state, "gw");
         let lines = Table::new(&hosts).render(&state, 3);
-        assert_eq!(lines.len(), 5);
-        assert_eq!(line_text(&lines[4]), "  1/3");
+        assert_eq!(lines.len(), 6);
+        assert_eq!(line_text(&lines[5]), "  1/3");
     }
 
     #[test]
@@ -624,7 +654,7 @@ mod tests {
             let text: String = line.iter().map(|(character, _)| *character).collect();
             text[..text.find("admin").unwrap()].width()
         };
-        assert_eq!(destination_start(&lines[1]), destination_start(&lines[2]));
+        assert_eq!(destination_start(&lines[2]), destination_start(&lines[3]));
     }
 
     #[test]
@@ -634,12 +664,7 @@ mod tests {
         let mut state = state_for(&hosts);
         type_text(&mut state, "x");
         let lines = Table::new(&hosts).render(&state, 1);
-        let highlighted: String = lines[1]
-            .iter()
-            .filter(|(_, style)| *style == Style::Highlight)
-            .map(|(character, _)| *character)
-            .collect();
-        assert_eq!(highlighted, "x");
+        assert_eq!(highlighted_text(&lines[2]), "x");
     }
 
     #[test]
@@ -648,11 +673,44 @@ mod tests {
         let mut state = state_for(&hosts);
         type_text(&mut state, "web");
         let lines = Table::new(&hosts).render(&state, 1);
-        let highlighted: String = lines[1]
-            .iter()
-            .filter(|(_, style)| *style == Style::Highlight)
-            .map(|(character, _)| *character)
-            .collect();
-        assert_eq!(highlighted, "web");
+        assert_eq!(highlighted_text(&lines[2]), "web");
+    }
+
+    fn tagged_hosts() -> Vec<Host> {
+        let mut database = host("db", &[]);
+        database.name = Some("Production database".to_string());
+        database.tags = vec!["server".to_string(), "prod".to_string()];
+        vec![database, host("web", &[])]
+    }
+
+    #[test]
+    fn renders_name_and_comma_separated_tags() {
+        let hosts = tagged_hosts();
+        let state = state_for(&hosts);
+        let lines = Table::new(&hosts).render(&state, 2);
+        let texts: Vec<String> = lines.iter().map(line_text).collect();
+        assert_eq!(
+            texts,
+            [
+                "> ",
+                "  Host  Name                 Destination            Tags",
+                "▸ db    Production database  admin@db.example.com   server, prod",
+                "  web                        admin@web.example.com",
+                "  2/2",
+            ]
+        );
+    }
+
+    #[test]
+    fn highlights_matches_in_name_and_tags() {
+        let hosts = tagged_hosts();
+        let mut state = state_for(&hosts);
+        type_text(&mut state, "prod");
+        let lines = Table::new(&hosts).render(&state, 1);
+        assert_eq!(highlighted_text(&lines[2]), "prod");
+        state.handle_key(press_control('u'));
+        type_text(&mut state, "server");
+        let lines = Table::new(&hosts).render(&state, 1);
+        assert_eq!(highlighted_text(&lines[2]), "server");
     }
 }
