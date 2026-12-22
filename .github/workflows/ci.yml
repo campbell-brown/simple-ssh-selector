@@ -50,6 +50,14 @@ jobs:
       - name: Build
         run: cargo build --release
 
+  markdown:
+    name: Check Markdown
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: markdownlint
+        run: ./scripts/lint-markdown.sh
+
   # The install scripts run on other people's machines, so they are checked for common mistakes.
   # The Ubuntu runner comes with both ShellCheck and PSScriptAnalyzer.
   install-scripts:

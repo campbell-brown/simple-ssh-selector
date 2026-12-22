@@ -12,7 +12,9 @@ Put arguments after `--`, such as `cargo run -- --help`.
 
 ## Checks
 
-CI runs these on every push to `main` and every pull request, so run them before pushing:
+CI runs these checks on every push to `main` and every pull request, so run them before pushing.
+
+### Rust
 
 ```bash
 cargo fmt --check
@@ -21,7 +23,13 @@ cargo test
 cargo build --release
 ```
 
-CI also checks `install.sh` with ShellCheck and `install.ps1` with PSScriptAnalyzer.
+### Markdown
+
+This runs markdownlint in Docker. On Windows, run it from Git Bash:
+
+```bash
+./scripts/lint-markdown.sh
+```
 
 ## Changelog
 
@@ -32,9 +40,9 @@ When nothing is unreleased, the heading stays in the file as a comment, `<!-- ##
 ## The demo gif
 
 The gif at the top of the README is made by [VHS](https://github.com/charmbracelet/vhs) from `demo/demo.tape`, with a made-up ssh config in `demo/home` and a fake `ssh` that connects nowhere.
-Make it again when the picker's look changes. You need Docker.
+Make it again when the picker's look changes.
 
-Run this from Bash (Git Bash on Windows). It builds sss for Linux and records the gif, both in Docker:
+This builds sss for Linux and records the gif, both in Docker. On Windows, run it from Git Bash:
 
 ```bash
 ./scripts/demo.sh
