@@ -4,7 +4,10 @@ All notable changes to sss are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-<!-- ## Unreleased -->
+## Unreleased
+
+- Ctrl+Backspace and Alt+Backspace delete a word.
+- Left, Right, Home, End and Delete edit anywhere in the filter, and Ctrl or Alt with Left or Right moves by word.
 
 ## 1.0.0 (2026-12-22)
 

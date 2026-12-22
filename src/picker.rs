@@ -60,7 +60,7 @@ pub fn pick<'a>(
         let visible_rows = screen.height.saturating_sub(CHROME_LINES);
         state.scroll_to_selection(visible_rows);
         let lines = table.render(&state, visible_rows);
-        screen.draw(&lines, PROMPT.width() + state.query.width())?;
+        screen.draw(&lines, PROMPT.width() + state.query[..state.cursor].width())?;
         match read_event()? {
             // Windows reports key releases too. Act only on presses and repeats.
             Event::Key(key) if key.kind != KeyEventKind::Release => match state.handle_key(key) {
@@ -144,6 +144,8 @@ struct PickerState {
     row_texts: Vec<String>,
     filter: FuzzyFilter,
     query: String,
+    /// Where typing goes in `query`, as a byte index on a character boundary.
+    cursor: usize,
     matches: Vec<Match>,
     /// Index into `matches`.
     selected: usize,
@@ -158,6 +160,7 @@ impl PickerState {
         let mut state = Self {
             row_texts,
             filter: FuzzyFilter::new(),
+            cursor: query.len(),
             query,
             matches: Vec::new(),
             selected: 0,
@@ -193,6 +196,11 @@ impl PickerState {
         // AltGr arrives as Ctrl+Alt on Windows, and it types characters such as `@`.
         let is_control = key.modifiers.contains(KeyModifiers::CONTROL)
             && !key.modifiers.contains(KeyModifiers::ALT);
+        // Ctrl is the word key on Windows and Linux, and Alt (Option) on macOS and in shells.
+        let is_word_key = key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let is_alt_only = key.modifiers == KeyModifiers::ALT;
         match (key.code, is_control) {
             (KeyCode::Esc, _) | (KeyCode::Char('c'), true) => return Outcome::Quit,
             (KeyCode::Enter, _) => {
@@ -202,12 +210,26 @@ impl PickerState {
             }
             (KeyCode::Up, _) | (KeyCode::Char('k' | 'p'), true) => self.select_previous(),
             (KeyCode::Down, _) | (KeyCode::Char('j' | 'n'), true) => self.select_next(),
-            (KeyCode::Backspace, _) => self.edit_query(|query| {
-                query.pop();
-            }),
-            (KeyCode::Char('u'), true) => self.edit_query(String::clear),
-            (KeyCode::Char('w'), true) => self.edit_query(delete_last_word),
-            (KeyCode::Char(character), false) => self.edit_query(|query| query.push(character)),
+            // Most Linux and macOS terminals send Ctrl+Backspace as Ctrl+H.
+            (KeyCode::Char('w' | 'h'), true) => self.delete_word_before_cursor(),
+            (KeyCode::Backspace, _) if is_word_key => self.delete_word_before_cursor(),
+            (KeyCode::Backspace, _) => self.delete(self.previous_boundary(), self.cursor),
+            (KeyCode::Delete, _) => self.delete(self.cursor, self.next_boundary()),
+            (KeyCode::Char('u'), true) => self.delete(0, self.query.len()),
+            (KeyCode::Left, _) if is_word_key => self.move_to_previous_word(),
+            (KeyCode::Right, _) if is_word_key => self.move_to_next_word(),
+            // Shells use Alt+B and Alt+F, and macOS Terminal sends Option+Left and Option+Right as these.
+            (KeyCode::Char('b'), _) if is_alt_only => self.move_to_previous_word(),
+            (KeyCode::Char('f'), _) if is_alt_only => self.move_to_next_word(),
+            (KeyCode::Left, _) => self.cursor = self.previous_boundary(),
+            (KeyCode::Right, _) => self.cursor = self.next_boundary(),
+            (KeyCode::Home, _) => self.cursor = 0,
+            (KeyCode::End, _) => self.cursor = self.query.len(),
+            (KeyCode::Char(character), false) => {
+                self.query.insert(self.cursor, character);
+                self.cursor += character.len_utf8();
+                self.refilter();
+            }
             _ => {}
         }
         Outcome::Continue
@@ -227,9 +249,42 @@ impl PickerState {
         }
     }
 
-    fn edit_query(&mut self, edit: impl FnOnce(&mut String)) {
-        edit(&mut self.query);
+    /// Deletes `query[start..end]` and leaves the cursor at `start`.
+    fn delete(&mut self, start: usize, end: usize) {
+        if start == end {
+            return;
+        }
+        self.query.replace_range(start..end, "");
+        self.cursor = start;
         self.refilter();
+    }
+
+    fn move_to_previous_word(&mut self) {
+        self.cursor = word_start_before(&self.query, self.cursor);
+    }
+
+    fn move_to_next_word(&mut self) {
+        self.cursor = word_end_after(&self.query, self.cursor);
+    }
+
+    fn delete_word_before_cursor(&mut self) {
+        self.delete(word_start_before(&self.query, self.cursor), self.cursor);
+    }
+
+    /// The cursor position one character to the left, or the cursor itself at the start.
+    fn previous_boundary(&self) -> usize {
+        self.query[..self.cursor]
+            .chars()
+            .next_back()
+            .map_or(self.cursor, |character| self.cursor - character.len_utf8())
+    }
+
+    /// The cursor position one character to the right, or the cursor itself at the end.
+    fn next_boundary(&self) -> usize {
+        self.query[self.cursor..]
+            .chars()
+            .next()
+            .map_or(self.cursor, |character| self.cursor + character.len_utf8())
     }
 
     fn refilter(&mut self) {
@@ -250,12 +305,19 @@ impl PickerState {
     }
 }
 
-fn delete_last_word(query: &mut String) {
-    let without_trailing_space = query.trim_end_matches(' ');
-    let word_start = without_trailing_space
-        .rfind(' ')
-        .map_or(0, |space| space + 1);
-    query.truncate(word_start);
+/// Where the word before `cursor` starts, skipping any spaces just before the cursor.
+fn word_start_before(text: &str, cursor: usize) -> usize {
+    let before = text[..cursor].trim_end_matches(' ');
+    before.rfind(' ').map_or(0, |space| space + 1)
+}
+
+/// Where the word after `cursor` ends, skipping any spaces just after the cursor.
+fn word_end_after(text: &str, cursor: usize) -> usize {
+    let after = &text[cursor..];
+    let word = after.trim_start_matches(' ');
+    let word_start = cursor + after.len() - word.len();
+    word.find(' ')
+        .map_or(text.len(), |space| word_start + space)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -766,6 +828,98 @@ mod tests {
         assert_eq!(state.query, "db ");
         state.handle_key(press_control('u'));
         assert_eq!(state.query, "");
+    }
+
+    #[test]
+    fn control_and_alt_backspace_and_control_h_delete_a_word() {
+        let mut state = state_for(&sample_hosts());
+        type_text(&mut state, "a bb cc dd");
+        state.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::CONTROL));
+        assert_eq!(state.query, "a bb cc ");
+        state.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::ALT));
+        assert_eq!(state.query, "a bb ");
+        state.handle_key(press_control('h'));
+        assert_eq!(state.query, "a ");
+        state.handle_key(press(KeyCode::Backspace));
+        assert_eq!(state.query, "a");
+    }
+
+    #[test]
+    fn edits_at_the_cursor() {
+        let mut state = state_for(&sample_hosts());
+        type_text(&mut state, "prdé");
+        state.handle_key(press(KeyCode::Left));
+        state.handle_key(press(KeyCode::Left));
+        type_text(&mut state, "o");
+        assert_eq!(state.query, "prodé");
+        state.handle_key(press(KeyCode::Delete));
+        assert_eq!(state.query, "proé");
+        state.handle_key(press(KeyCode::End));
+        state.handle_key(press(KeyCode::Backspace));
+        assert_eq!(state.query, "pro");
+        state.handle_key(press(KeyCode::Home));
+        state.handle_key(press(KeyCode::Backspace));
+        type_text(&mut state, "^");
+        assert_eq!(state.query, "^pro");
+        assert_eq!(state.cursor, 1);
+    }
+
+    #[test]
+    fn moving_the_cursor_keeps_the_selection() {
+        let mut state = state_for(&sample_hosts());
+        state.handle_key(press(KeyCode::Down));
+        state.handle_key(press(KeyCode::Left));
+        state.handle_key(press(KeyCode::Home));
+        assert_eq!(state.selected, 1);
+    }
+
+    #[test]
+    fn control_arrows_move_by_word() {
+        let mut state = state_for(&sample_hosts());
+        type_text(&mut state, "aa  bb cc");
+        let control = |code| KeyEvent::new(code, KeyModifiers::CONTROL);
+        state.handle_key(control(KeyCode::Left));
+        assert_eq!(state.cursor, 7);
+        state.handle_key(control(KeyCode::Left));
+        assert_eq!(state.cursor, 4);
+        state.handle_key(control(KeyCode::Left));
+        assert_eq!(state.cursor, 0);
+        state.handle_key(control(KeyCode::Left));
+        assert_eq!(state.cursor, 0);
+        state.handle_key(control(KeyCode::Right));
+        assert_eq!(state.cursor, 2);
+        state.handle_key(control(KeyCode::Right));
+        assert_eq!(state.cursor, 6);
+        state.handle_key(control(KeyCode::Right));
+        assert_eq!(state.cursor, 9);
+        state.handle_key(control(KeyCode::Right));
+        assert_eq!(state.cursor, 9);
+    }
+
+    #[test]
+    fn alt_arrows_and_alt_b_f_move_by_word() {
+        let mut state = state_for(&sample_hosts());
+        type_text(&mut state, "aa bb");
+        let alt = |code| KeyEvent::new(code, KeyModifiers::ALT);
+        state.handle_key(alt(KeyCode::Left));
+        assert_eq!(state.cursor, 3);
+        state.handle_key(alt(KeyCode::Char('b')));
+        assert_eq!(state.cursor, 0);
+        state.handle_key(alt(KeyCode::Right));
+        assert_eq!(state.cursor, 2);
+        state.handle_key(alt(KeyCode::Char('f')));
+        assert_eq!(state.cursor, 5);
+        assert_eq!(state.query, "aa bb");
+    }
+
+    #[test]
+    fn control_w_deletes_only_the_word_before_the_cursor() {
+        let mut state = state_for(&sample_hosts());
+        type_text(&mut state, "aa bb cc");
+        state.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL));
+        state.handle_key(press_control('w'));
+        assert_eq!(state.query, "aa cc");
+        assert_eq!(state.cursor, 3);
     }
 
     #[test]

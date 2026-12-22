@@ -82,8 +82,11 @@ The bottom line shows how many hosts match, out of all listed hosts, and how man
 | Mouse wheel | Move up or down. |
 | Click | Select a host. |
 | Enter, double-click | Run `ssh` for the selected host. |
-| Backspace | Delete a character. |
-| Ctrl+W | Delete a word. |
+| Left, Right | Move the cursor in the filter. |
+| Ctrl+Left, Ctrl+Right, Alt+Left, Alt+Right | Move the cursor a word. |
+| Home, End | Move the cursor to the start or end. |
+| Backspace, Delete | Delete a character. |
+| Ctrl+Backspace, Alt+Backspace, Ctrl+W | Delete a word. |
 | Ctrl+U | Clear the filter. |
 | Esc, Ctrl+C | Quit. |
 
