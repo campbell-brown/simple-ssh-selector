@@ -70,7 +70,7 @@ sss
 ```
 
 The top line is the filter, and the line below it names the columns.
-The bottom line shows how many hosts match, out of all your hosts.
+The bottom line shows how many hosts match, out of all listed hosts, and how many are [hidden](#settings-for-sss), if any.
 
 | Key | Action |
 | --- | --- |
@@ -159,6 +159,9 @@ Host prod-web
     HostName 10.0.2.5
     User deploy
 
+Host scm:gitlab
+    HostName gitlab.example.com
+
 Host scm:*
     #sss Hidden yes
 ```
@@ -170,7 +173,7 @@ sss shows:
   Name                 Host      Destination      Via     Tags
 ▸ Production database  prod-db   admin@10.0.4.12  jump-1  server, prod
                        prod-web  deploy@10.0.2.5          server
-  2/2
+  2/2 (1 hidden)
 ```
 
 ## Recent hosts

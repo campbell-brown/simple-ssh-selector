@@ -64,7 +64,8 @@ fn run(arguments: &Arguments) -> Result<ExitCode, Box<dyn Error>> {
         }
         let recent = history_path.as_deref().map_or_default(load_history);
         let hosts = history::order_by_recent(config.hosts, &recent);
-        let Some(chosen) = picker::pick(&hosts, &arguments.filter.join(" "))? else {
+        let query = arguments.filter.join(" ");
+        let Some(chosen) = picker::pick(&hosts, &query, config.hidden_hosts.len())? else {
             return Ok(ExitCode::SUCCESS);
         };
         chosen.alias.clone()

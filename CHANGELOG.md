@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Words after `sss` start the filter, and an exact host alias runs `ssh` straight away.
 - Anything after `--` is passed on to `ssh`.
 - `-F <file>` reads another ssh config, like `ssh -F`.
+- The bottom line also shows how many hosts are hidden.
 
 ## 0.1.0 (2026-12-22)
 

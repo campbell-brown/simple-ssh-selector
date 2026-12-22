@@ -38,8 +38,14 @@ const COLUMN_COUNT: usize = 5;
 const LABEL_COLUMNS: usize = 2;
 
 /// Shows the picker with `query` already typed, and returns the chosen host, or `None` if the user quit.
-pub fn pick<'a>(hosts: &'a [Host], query: &str) -> io::Result<Option<&'a Host>> {
-    let table = Table::new(hosts);
+/// `hidden_count` is how many hosts `#sss Hidden` leaves out, for the count line.
+pub fn pick<'a>(
+    hosts: &'a [Host],
+    query: &str,
+    hidden_count: usize,
+) -> io::Result<Option<&'a Host>> {
+    let mut table = Table::new(hosts);
+    table.hidden_count = hidden_count;
     let mut state = PickerState::new(
         table.rows.iter().map(Row::search_text).collect(),
         query.to_string(),
@@ -366,13 +372,19 @@ fn push_text(line: &mut Line, text: &str, style: Style) {
 struct Table {
     rows: Vec<Row>,
     columns: Columns,
+    /// Hosts left out by `#sss Hidden`. The count line mentions them, so they are not forgotten.
+    hidden_count: usize,
 }
 
 impl Table {
     fn new(hosts: &[Host]) -> Self {
         let rows: Vec<Row> = hosts.iter().map(Row::new).collect();
         let columns = Columns::fit(&rows);
-        Self { rows, columns }
+        Self {
+            rows,
+            columns,
+            hidden_count: 0,
+        }
     }
 
     /// Builds every line of the picker: the query, the column titles, `visible_rows` rows, then the match count.
@@ -404,8 +416,13 @@ impl Table {
         row_lines.resize(visible_rows, Line::default());
         lines.extend(row_lines);
 
+        let hidden = if self.hidden_count > 0 {
+            format!(" ({} hidden)", self.hidden_count)
+        } else {
+            String::new()
+        };
         let count = format!(
-            "{UNSELECTED_MARKER}{}/{}",
+            "{UNSELECTED_MARKER}{}/{}{hidden}",
             state.matches.len(),
             self.rows.len()
         );
@@ -714,6 +731,16 @@ mod tests {
         let lines = Table::new(&hosts).render(&state, 3);
         assert_eq!(lines.len(), 6);
         assert_eq!(line_text(&lines[5]), "  1/3");
+    }
+
+    #[test]
+    fn count_line_mentions_hidden_hosts() {
+        let hosts = sample_hosts();
+        let state = state_for(&hosts);
+        let mut table = Table::new(&hosts);
+        assert_eq!(line_text(&table.render(&state, 3)[5]), "  3/3");
+        table.hidden_count = 5;
+        assert_eq!(line_text(&table.render(&state, 3)[5]), "  3/3 (5 hidden)");
     }
 
     #[test]
