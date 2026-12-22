@@ -1,0 +1,27 @@
+# Dependabot opens a pull request each week when something here has a newer version.
+# CI runs on each pull request, so merge it once CI passes.
+version: 2
+updates:
+  # Rust packages in Cargo.toml and Cargo.lock, grouped into one pull request.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      cargo:
+        patterns: ["*"]
+
+  # The Rust version in rust-toolchain.toml.
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: weekly
+
+  # The actions used in .github/workflows, grouped into one pull request.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
