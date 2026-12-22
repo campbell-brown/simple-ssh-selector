@@ -17,9 +17,9 @@ Type to filter the list, then press Enter.
 ```
 
 - It opens in a few lines below your prompt and erases itself when it closes, so your scrollback stays as it was.
-- When the filter is empty, hosts you picked recently are listed first.
+- When the filter is empty, pinned hosts are listed first, then hosts you picked recently.
 - Hosts that connect through jump hosts (`ProxyJump`) show the route ssh takes, in order.
-- You can name, tag and hide hosts with [settings for sss](#settings-for-sss) in your ssh config.
+- You can name, tag, pin and hide hosts with [settings for sss](#settings-for-sss) in your ssh config.
 
 ## Install
 
