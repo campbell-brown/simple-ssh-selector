@@ -23,11 +23,18 @@ cargo build --release
 
 CI also checks `install.sh` with ShellCheck and `install.ps1` with PSScriptAnalyzer.
 
+## Changelog
+
+Every functional change needs an entry under `## Unreleased` at the top of `CHANGELOG.md`, in the same commit.
+Changes to docs, tests or CI alone do not.
+When nothing is unreleased, the heading stays in the file as a comment, `<!-- ## Unreleased -->`, ready to uncomment.
+
 ## Releasing
 
 1. Set the new version in `Cargo.toml`, then run `cargo build` so `Cargo.lock` matches.
    The release build uses `--locked`, so it fails if `Cargo.lock` is out of date.
-2. Add a section for the version at the top of `CHANGELOG.md`, such as `## 0.2.0 (2027-01-10)`.
+2. In `CHANGELOG.md`, rename `## Unreleased` to the version and date, such as `## 0.2.0 (2027-01-10)`.
+   Add `<!-- ## Unreleased -->` above it, for the next changes.
 3. Commit, push to `main`, and wait for CI to pass.
 4. Tag that commit and push the tag:
 
