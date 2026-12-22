@@ -1,8 +1,8 @@
-# sss
+# sss (simple SSH selector)
 
 [![CI](https://github.com/campbell-brown/simple-ssh-selector/actions/workflows/ci.yml/badge.svg)](https://github.com/campbell-brown/simple-ssh-selector/actions/workflows/ci.yml)
 
-sss (simple SSH selector) lists the hosts in your `~/.ssh/config` and runs `ssh` for the one you pick.
+sss lists the hosts in your `~/.ssh/config` and runs `ssh` for the one you pick.
 Type to filter the list, then press Enter.
 
 ```text
