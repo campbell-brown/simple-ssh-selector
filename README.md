@@ -112,12 +112,28 @@ A word can start with a symbol to change how it matches:
 
 ## Settings for sss
 
-You can give a host settings that only sss reads, as `#sss` lines inside its `Host` block.
+sss has settings of its own, which you write in your ssh config as `#sss` lines inside a `Host` block.
 ssh reads these lines as comments, so they never change how ssh connects.
+
+| Setting | Value | What it does |
+| --- | --- | --- |
+| `#sss Name` | Any text, to the end of the line. Double quotes around it are optional. | Shows the text in the Name column. |
+| `#sss Tags` | Tags separated by spaces, commas or both. | Shows the tags in the Tags column, separated by commas. |
+| `#sss Hidden` | `yes` or `no`. | `yes` leaves the host out of the list. `ssh` still works for it. |
+
+- Like ssh's own settings, a `#sss` line applies to every host its `Host` line matches, including wildcards such as `Host scm:*`.
+  If more than one block sets the same thing for a host, the first one in the file wins.
+  So to keep one `scm:` host listed while `Host scm:*` hides the rest, put `#sss Hidden no` in its own block, above the `Host scm:*` block.
+- The filter searches names and tags.
+- A column appears only when at least one host has something in it.
+- `#sss` and the setting names can be written in any case, such as `#SSS name`.
+- If sss does not understand a `#sss` line, it prints a warning with the file and line number, then opens as usual.
+
+### Example
 
 ```ssh-config
 Host prod-db
-    #sss Name "Production database"
+    #sss Name Production database
     #sss Tags server, prod
     HostName 10.0.4.12
     User admin
@@ -132,6 +148,8 @@ Host scm:*
     #sss Hidden yes
 ```
 
+sss shows:
+
 ```text
 >
   Host      Name                 Destination      Via     Tags
@@ -139,19 +157,6 @@ Host scm:*
   prod-web                       deploy@10.0.2.5          server
   2/2
 ```
-
-| Setting | What it does |
-| --- | --- |
-| `#sss Name <text>` | Shows the rest of the line in the Name column. Quotes are optional. |
-| `#sss Tags <tags>` | Shows the tags in the Tags column. Separate them with spaces or commas. |
-| `#sss Hidden yes` | Leaves the host out of the list. `ssh` still works for it. |
-
-- The filter searches Name and Tags like the other columns.
-- A column appears only when at least one host has something in it.
-- These settings follow the same rules as ssh's own: a `#sss` line under a wildcard such as `Host scm:*` applies to every host it matches, and the first value found wins.
-  So `#sss Hidden no` in a host's own block keeps it listed, if that block comes before the wildcard block.
-- `#sss` and the setting names can be written in any case, such as `#SSS name`.
-- If sss does not understand a `#sss` line, it prints a warning with the file and line number, then opens as usual.
 
 ## Recent hosts
 
