@@ -1,6 +1,6 @@
 [package]
 name = "sss"
-version = "1.1.1"
+version = "1.2.0"
 edition = "2024"
 description = "Pick a host from ~/.ssh/config and run ssh for it"
 license = "MIT"
