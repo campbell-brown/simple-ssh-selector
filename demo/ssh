@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stands in for ssh while the demo is recorded, so sss connects nowhere.
+echo "Connecting to $1..."

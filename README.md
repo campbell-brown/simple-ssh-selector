@@ -7,14 +7,7 @@
 sss lists the hosts in your `~/.ssh/config` and runs `ssh` for the one you pick.
 Type to filter the list, then press Enter.
 
-```text
->
-  Host      Destination      Via
-▸ prod-db   admin@10.0.4.12  jump-1
-  prod-web  deploy@10.0.2.5
-  prod-api  admin@10.9.0.7   jump-1 → jump-2
-  3/3
-```
+![sss in use](demo/demo.gif)
 
 - It opens in a few lines below your prompt and erases itself when it closes, so your scrollback stays as it was.
   With `--fullscreen`, it fills the whole terminal, and your scrollback still stays as it was.

@@ -29,6 +29,17 @@ Every functional change needs an entry under `## Unreleased` at the top of `CHAN
 Changes to docs, tests or CI alone do not.
 When nothing is unreleased, the heading stays in the file as a comment, `<!-- ## Unreleased -->`, ready to uncomment.
 
+## The demo gif
+
+The gif at the top of the README is made by [VHS](https://github.com/charmbracelet/vhs) from `demo/demo.tape`, with a made-up ssh config in `demo/home` and a fake `ssh` that connects nowhere.
+Make it again when the picker's look changes. You need Docker.
+
+Run this from Bash (Git Bash on Windows). It builds sss for Linux and records the gif, both in Docker:
+
+```bash
+./scripts/demo.sh
+```
+
 ## Releasing
 
 1. Set the new version in `Cargo.toml`, then run `cargo build` so `Cargo.lock` matches.

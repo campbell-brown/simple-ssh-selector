@@ -1,2 +1,6 @@
 # Bash cannot run a script with Windows line endings, so install.sh keeps Unix ones even in a Windows checkout.
 *.sh text eol=lf
+
+# The demo is recorded in Linux, so its tape and fake ssh keep Unix line endings even in a Windows checkout.
+demo/demo.tape text eol=lf
+demo/ssh text eol=lf
