@@ -57,9 +57,12 @@ pub fn ssh_dir() -> Option<PathBuf> {
     dirs::home_dir().map(|home| home.join(".ssh"))
 }
 
-/// The hosts sss lists, and problems found in sss settings.
+/// The hosts in the config, and problems found in sss settings.
 pub struct Config {
+    /// The hosts to list.
     pub hosts: Vec<Host>,
+    /// Hosts with `#sss Hidden yes`. They are not listed, but sss still runs ssh for them when given their alias.
+    pub hidden_hosts: Vec<Host>,
     /// Each names the file and line, such as `/home/me/.ssh/config line 12: unknown sss setting "hiden"`.
     pub warnings: Vec<String>,
 }
@@ -77,8 +80,10 @@ pub fn load(path: &Path, ssh_dir: &Path) -> io::Result<Config> {
     };
     let mut warnings = Vec::new();
     let blocks = parse_blocks(&text, &context, &mut warnings);
+    let (hosts, hidden_hosts) = parse_hosts(&blocks);
     Ok(Config {
-        hosts: parse_hosts(&blocks),
+        hosts,
+        hidden_hosts,
         warnings,
     })
 }
@@ -364,26 +369,28 @@ fn is_file_name_match(path: &Path, file_pattern: &str) -> bool {
         .is_some_and(|name| glob_matches(file_pattern, name))
 }
 
-/// The hosts to list, leaving out those with `#sss Hidden yes`.
-fn parse_hosts(blocks: &[Block]) -> Vec<Host> {
-    concrete_aliases(blocks)
-        .into_iter()
-        .filter_map(|alias| {
-            let settings = resolve_settings(blocks, &alias);
-            if settings.hidden == Some(true) {
-                return None;
-            }
-            Some(Host {
-                jumps: jump_chain(blocks, &alias),
-                host_name: settings.host_name,
-                user: settings.user,
-                port: settings.port,
-                name: settings.name,
-                tags: settings.tags.unwrap_or_default(),
-                alias,
-            })
-        })
-        .collect()
+/// The hosts to list, then those with `#sss Hidden yes`.
+fn parse_hosts(blocks: &[Block]) -> (Vec<Host>, Vec<Host>) {
+    let mut hosts = Vec::new();
+    let mut hidden_hosts = Vec::new();
+    for alias in concrete_aliases(blocks) {
+        let settings = resolve_settings(blocks, &alias);
+        let list = if settings.hidden == Some(true) {
+            &mut hidden_hosts
+        } else {
+            &mut hosts
+        };
+        list.push(Host {
+            jumps: jump_chain(blocks, &alias),
+            host_name: settings.host_name,
+            user: settings.user,
+            port: settings.port,
+            name: settings.name,
+            tags: settings.tags.unwrap_or_default(),
+            alias,
+        });
+    }
+    (hosts, hidden_hosts)
 }
 
 /// Every alias that names one host, in file order, without duplicates.
@@ -612,8 +619,10 @@ mod tests {
         };
         let mut warnings = Vec::new();
         let blocks = parse_blocks(text, &context, &mut warnings);
+        let (hosts, hidden_hosts) = parse_hosts(&blocks);
         Config {
-            hosts: parse_hosts(&blocks),
+            hosts,
+            hidden_hosts,
             warnings,
         }
     }
@@ -796,9 +805,12 @@ mod tests {
     }
 
     #[test]
-    fn hidden_hosts_are_left_out() {
+    fn hidden_hosts_are_kept_apart() {
         let text = "Host web scm:a\nHost scm:*\n  #sss Hidden yes\n";
+        let config = config_from(text);
         assert_eq!(aliases_from(text), ["web"]);
+        assert_eq!(config.hidden_hosts.len(), 1);
+        assert_eq!(config.hidden_hosts[0].alias, "scm:a");
     }
 
     #[test]

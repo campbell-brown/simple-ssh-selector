@@ -17,10 +17,19 @@ use std::process::ExitCode;
 #[derive(Parser)]
 #[command(about, version, bin_name = "sss")]
 struct Arguments {
+    /// Words to start the filter with. A single word that is exactly a host's alias runs ssh for it straight away
+    #[arg(value_name = "FILTER")]
+    filter: Vec<String>,
+
     /// Read this ssh config file instead of ~/.ssh/config, and pass it on to ssh
     // `-F` is the letter ssh uses for the same thing.
     #[arg(short = 'F', long = "config", value_name = "FILE")]
     config: Option<PathBuf>,
+
+    /// Passed to ssh after the host, as if typed after `ssh <host>`, such as `-L 5432:localhost:5432` or a command
+    // `last` means these come only after `--`, so they are never mistaken for filter words.
+    #[arg(last = true, value_name = "SSH ARGUMENTS")]
+    for_ssh: Vec<String>,
 }
 
 fn main() -> ExitCode {
@@ -46,24 +55,46 @@ fn run(arguments: &Arguments) -> Result<ExitCode, Box<dyn Error>> {
     for warning in &config.warnings {
         eprintln!("sss: {warning}");
     }
-    if config.hosts.is_empty() {
-        return Err(format!("no hosts found in {}", config_path.display()).into());
-    }
     let history_path = history::default_path();
-    let recent = history_path.as_deref().map_or_default(load_history);
-    let hosts = history::order_by_recent(config.hosts, &recent);
-
-    let Some(chosen) = picker::pick(&hosts)? else {
-        return Ok(ExitCode::SUCCESS);
+    let alias = if let Some(host) = exact_alias_match(&config, &arguments.filter) {
+        host.alias.clone()
+    } else {
+        if config.hosts.is_empty() {
+            return Err(format!("no hosts found in {}", config_path.display()).into());
+        }
+        let recent = history_path.as_deref().map_or_default(load_history);
+        let hosts = history::order_by_recent(config.hosts, &recent);
+        let Some(chosen) = picker::pick(&hosts, &arguments.filter.join(" "))? else {
+            return Ok(ExitCode::SUCCESS);
+        };
+        chosen.alias.clone()
     };
+    // Checked before the history is saved, so a refused alias is not listed first next time.
+    launch::check_alias(&alias).map_err(|error| format!("cannot start ssh: {error}"))?;
     if let Some(path) = &history_path {
         // A history that cannot be saved should not stop ssh from starting.
-        if let Err(error) = history::record(path, &chosen.alias) {
+        if let Err(error) = history::record(path, &alias) {
             eprintln!("sss: cannot save history to {}: {error}", path.display());
         }
     }
-    launch::ssh(&chosen.alias, arguments.config.as_deref())
+    launch::ssh(&alias, arguments.config.as_deref(), &arguments.for_ssh)
         .map_err(|error| format!("cannot start ssh: {error}").into())
+}
+
+/// The host whose alias is exactly the one filter word, ignoring case as ssh does.
+/// Hidden hosts count, because hiding a host only keeps it out of the list.
+fn exact_alias_match<'a>(
+    config: &'a ssh_config::Config,
+    filter: &[String],
+) -> Option<&'a ssh_config::Host> {
+    let [word] = filter else {
+        return None;
+    };
+    config
+        .hosts
+        .iter()
+        .chain(&config.hidden_hosts)
+        .find(|host| host.alias.eq_ignore_ascii_case(word))
 }
 
 /// The history only orders the list, so a history that cannot be read should not stop sss.

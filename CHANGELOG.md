@@ -6,13 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## Unreleased
 
-- Name, tag and hide hosts with `#sss Name`, `#sss Tags` and `#sss Hidden` lines in your ssh config.
-  sss prints a warning for a `#sss` line it does not understand, then opens as usual.
+- Name, tag and hide hosts with `#sss` lines in your ssh config.
 - A title row names the columns, so the Via column no longer starts with "via".
 - Columns that no host has anything in are left out.
 - The selected row is highlighted across the full width.
 - The mouse wheel moves the selection.
-- `-F <file>` (or `--config <file>`) reads another ssh config instead of `~/.ssh/config`, and passes it on to `ssh`.
+- Words after `sss` start the filter, and an exact host alias runs `ssh` straight away.
+- Anything after `--` is passed on to `ssh`.
+- `-F <file>` reads another ssh config, like `ssh -F`.
 
 ## 0.1.0 (2026-12-22)
 

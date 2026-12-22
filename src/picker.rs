@@ -37,10 +37,13 @@ const COLUMN_COUNT: usize = 5;
 /// Name and Host label the host, so they stand out more than the other columns.
 const LABEL_COLUMNS: usize = 2;
 
-/// Shows the picker and returns the chosen host, or `None` if the user quit.
-pub fn pick(hosts: &[Host]) -> io::Result<Option<&Host>> {
+/// Shows the picker with `query` already typed, and returns the chosen host, or `None` if the user quit.
+pub fn pick<'a>(hosts: &'a [Host], query: &str) -> io::Result<Option<&'a Host>> {
     let table = Table::new(hosts);
-    let mut state = PickerState::new(table.rows.iter().map(Row::search_text).collect());
+    let mut state = PickerState::new(
+        table.rows.iter().map(Row::search_text).collect(),
+        query.to_string(),
+    );
     let mut screen = InlineScreen::open(hosts.len().min(MAX_VISIBLE_ROWS) + CHROME_LINES)?;
     loop {
         let visible_rows = screen.height.saturating_sub(CHROME_LINES);
@@ -126,11 +129,11 @@ struct PickerState {
 }
 
 impl PickerState {
-    fn new(row_texts: Vec<String>) -> Self {
+    fn new(row_texts: Vec<String>, query: String) -> Self {
         let mut state = Self {
             row_texts,
             filter: FuzzyFilter::new(),
-            query: String::new(),
+            query,
             matches: Vec::new(),
             selected: 0,
             scroll_offset: 0,
@@ -567,6 +570,7 @@ mod tests {
                 .iter()
                 .map(|host| Row::new(host).search_text())
                 .collect(),
+            String::new(),
         )
     }
 
@@ -604,6 +608,19 @@ mod tests {
         let mut state = state_for(&sample_hosts());
         state.handle_key(press(KeyCode::Down));
         assert_eq!(state.handle_key(press(KeyCode::Enter)), Outcome::Connect(1));
+    }
+
+    #[test]
+    fn starts_with_the_given_query() {
+        let hosts = sample_hosts();
+        let texts = hosts
+            .iter()
+            .map(|host| Row::new(host).search_text())
+            .collect();
+        let state = PickerState::new(texts, "gw".to_string());
+        assert_eq!(state.query, "gw");
+        assert_eq!(state.selected_row(), Some(2));
+        assert_eq!(state.matches.len(), 1);
     }
 
     #[test]

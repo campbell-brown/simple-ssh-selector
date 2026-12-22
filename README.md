@@ -87,11 +87,14 @@ The bottom line shows how many hosts match, out of all your hosts.
 > [!NOTE]
 > While sss is open, it takes the mouse from the terminal, so the wheel moves the selection instead of scrolling the terminal.
 
-To use another ssh config instead of `~/.ssh/config`, give it with `-F`, as you would to ssh.
-sss reads that file and passes it on to `ssh`:
+Words after `sss` start the filter. An exact host alias, even a hidden one, runs `ssh` straight away.
 
 ```bash
-sss -F ~/work/ssh_config
+sss prod                        # opens the picker, filtered to "prod"
+sss prod-db                     # runs ssh for prod-db
+sss prod-db -- uptime           # passes everything after -- to ssh
+sss -- -L 5432:localhost:5432   # pick a host, then open a tunnel
+sss -F ~/work/ssh_config        # use another ssh config, like ssh -F
 ```
 
 Run `sss --help` to see all options.
