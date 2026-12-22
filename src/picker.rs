@@ -4,11 +4,12 @@
 //! When it closes it erases itself, so the terminal scrollback is left as it was.
 
 use std::io::{self, Stdout, Write};
+use std::time::{Duration, Instant};
 
 use crossterm::cursor::{self, MoveTo, MoveUp};
 use crossterm::event::{
     self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers, MouseEventKind,
+    KeyModifiers, MouseButton, MouseEventKind,
 };
 use crossterm::style::{Color, PrintStyledContent, StyledContent, Stylize};
 use crossterm::terminal::{self, Clear, ClearType};
@@ -20,8 +21,12 @@ use crate::ssh_config::Host;
 
 /// Enough hosts to choose from at a glance without taking over a small terminal.
 const MAX_VISIBLE_ROWS: usize = 10;
-/// The query line and column titles above the rows, and the match count below them.
-const CHROME_LINES: usize = 3;
+/// The query line and the column titles.
+const LINES_ABOVE_ROWS: usize = 2;
+/// The lines above the rows, and the match count below them.
+const CHROME_LINES: usize = LINES_ABOVE_ROWS + 1;
+/// Two clicks on the same row this close together run ssh. It is Windows' default double-click time.
+const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(500);
 const PROMPT: &str = "> ";
 const SELECTED_MARKER: &str = "▸ ";
 const UNSELECTED_MARKER: &str = "  ";
@@ -71,13 +76,23 @@ pub fn pick<'a>(
                 state.select_previous();
             }
             Event::Mouse(mouse) if mouse.kind == MouseEventKind::ScrollDown => state.select_next(),
+            Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
+                let first_row = usize::from(screen.top) + LINES_ABOVE_ROWS;
+                let clicked_match = usize::from(mouse.row)
+                    .checked_sub(first_row)
+                    .filter(|&row| row < visible_rows)
+                    .map(|row| state.scroll_offset + row);
+                if let Outcome::Connect(row_index) = state.click(clicked_match, Instant::now()) {
+                    return Ok(Some(&hosts[row_index]));
+                }
+            }
             Event::Resize(..) => screen.refit()?,
             _ => {}
         }
     }
 }
 
-/// Waits for the next event, skipping mouse events other than the wheel.
+/// Waits for the next event, skipping mouse events other than the wheel and left clicks.
 /// The terminal reports every mouse movement, and redrawing the picker for each would be wasted work.
 fn read_event() -> io::Result<Event> {
     loop {
@@ -85,7 +100,9 @@ fn read_event() -> io::Result<Event> {
             Event::Mouse(mouse)
                 if !matches!(
                     mouse.kind,
-                    MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                    MouseEventKind::ScrollUp
+                        | MouseEventKind::ScrollDown
+                        | MouseEventKind::Down(MouseButton::Left)
                 ) => {}
             event => return Ok(event),
         }
@@ -132,6 +149,8 @@ struct PickerState {
     selected: usize,
     /// Index into `matches` of the first visible row.
     scroll_offset: usize,
+    /// The match last clicked, and when, to tell a double-click.
+    last_click: Option<(usize, Instant)>,
 }
 
 impl PickerState {
@@ -143,9 +162,31 @@ impl PickerState {
             matches: Vec::new(),
             selected: 0,
             scroll_offset: 0,
+            last_click: None,
         };
         state.refilter();
         state
+    }
+
+    /// Selects the clicked match. A second click on it within `DOUBLE_CLICK_TIME` runs ssh, as Enter does.
+    /// `match_index` is `None` for a click outside the host rows, which, as in Windows, cancels a double-click.
+    fn click(&mut self, match_index: Option<usize>, now: Instant) -> Outcome {
+        let Some((match_index, found)) =
+            match_index.and_then(|index| Some((index, self.matches.get(index)?)))
+        else {
+            self.last_click = None;
+            return Outcome::Continue;
+        };
+        let is_double_click = self.last_click.is_some_and(|(index, time)| {
+            index == match_index && now.duration_since(time) <= DOUBLE_CLICK_TIME
+        });
+        self.selected = match_index;
+        if is_double_click {
+            self.last_click = None;
+            return Outcome::Connect(found.row_index);
+        }
+        self.last_click = Some((match_index, now));
+        Outcome::Continue
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> Outcome {
@@ -195,6 +236,8 @@ impl PickerState {
         self.matches = self.filter.filter(&self.row_texts, &self.query);
         self.selected = 0;
         self.scroll_offset = 0;
+        // The same match index may now be a different host.
+        self.last_click = None;
     }
 
     /// Scrolls the least distance that keeps the selected row in view.
@@ -638,6 +681,46 @@ mod tests {
         assert_eq!(state.query, "gw");
         assert_eq!(state.selected_row(), Some(2));
         assert_eq!(state.matches.len(), 1);
+    }
+
+    #[test]
+    fn click_selects_and_double_click_connects() {
+        let mut state = state_for(&sample_hosts());
+        let start = Instant::now();
+        assert_eq!(state.click(Some(1), start), Outcome::Continue);
+        assert_eq!(state.selected, 1);
+        let soon = start + Duration::from_millis(300);
+        assert_eq!(state.click(Some(1), soon), Outcome::Connect(1));
+    }
+
+    #[test]
+    fn slow_or_different_second_click_only_selects() {
+        let mut state = state_for(&sample_hosts());
+        let start = Instant::now();
+        state.click(Some(1), start);
+        assert_eq!(
+            state.click(Some(1), start + Duration::from_secs(1)),
+            Outcome::Continue
+        );
+        assert_eq!(
+            state.click(Some(2), start + Duration::from_millis(1100)),
+            Outcome::Continue
+        );
+        assert_eq!(state.selected, 2);
+        assert_eq!(state.click(Some(9), start), Outcome::Continue);
+        assert_eq!(state.selected, 2);
+    }
+
+    #[test]
+    fn a_click_elsewhere_cancels_a_double_click() {
+        let mut state = state_for(&sample_hosts());
+        let start = Instant::now();
+        state.click(Some(1), start);
+        state.click(None, start + Duration::from_millis(100));
+        assert_eq!(
+            state.click(Some(1), start + Duration::from_millis(200)),
+            Outcome::Continue
+        );
     }
 
     #[test]

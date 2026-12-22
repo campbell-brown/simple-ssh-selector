@@ -78,14 +78,15 @@ The bottom line shows how many hosts match, out of all listed hosts, and how man
 | Up, Ctrl+K, Ctrl+P | Move up. |
 | Down, Ctrl+J, Ctrl+N | Move down. |
 | Mouse wheel | Move up or down. |
-| Enter | Run `ssh` for the selected host. |
+| Click | Select a host. |
+| Enter, double-click | Run `ssh` for the selected host. |
 | Backspace | Delete a character. |
 | Ctrl+W | Delete a word. |
 | Ctrl+U | Clear the filter. |
 | Esc, Ctrl+C | Quit. |
 
 > [!NOTE]
-> While sss is open, it takes the mouse from the terminal, so the wheel moves the selection instead of scrolling the terminal.
+> While sss is open, it takes the mouse from the terminal, so the wheel and clicks act on the list instead of scrolling or selecting text.
 
 Words after `sss` start the filter. An exact host alias, even a hidden one, runs `ssh` straight away.
 
