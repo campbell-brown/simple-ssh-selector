@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   sss prints a warning for a `#sss` line it does not understand, then opens as usual.
 - A title row names the columns, so the Via column no longer starts with "via".
 - Columns that no host has anything in are left out.
+- The selected row is highlighted across the full width.
+- The mouse wheel moves the selection.
 
 ## 0.1.0 (2026-12-22)
 

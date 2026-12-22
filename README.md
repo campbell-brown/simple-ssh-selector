@@ -77,11 +77,15 @@ The bottom line shows how many hosts match, out of all your hosts.
 | Type | Filter the hosts. |
 | Up, Ctrl+K, Ctrl+P | Move up. |
 | Down, Ctrl+J, Ctrl+N | Move down. |
+| Mouse wheel | Move up or down. |
 | Enter | Run `ssh` for the selected host. |
 | Backspace | Delete a character. |
 | Ctrl+W | Delete a word. |
 | Ctrl+U | Clear the filter. |
 | Esc, Ctrl+C | Quit. |
+
+> [!NOTE]
+> While sss is open, it takes the mouse from the terminal, so the wheel moves the selection instead of scrolling the terminal.
 
 Run `sss --help` to see its options.
 

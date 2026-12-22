@@ -6,8 +6,11 @@
 use std::io::{self, Stdout, Write};
 
 use crossterm::cursor::{self, MoveTo, MoveUp};
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use crossterm::style::{PrintStyledContent, StyledContent, Stylize};
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseEventKind,
+};
+use crossterm::style::{Color, PrintStyledContent, StyledContent, Stylize};
 use crossterm::terminal::{self, Clear, ClearType};
 use crossterm::{execute, queue};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -23,6 +26,10 @@ const PROMPT: &str = "> ";
 const SELECTED_MARKER: &str = "▸ ";
 const UNSELECTED_MARKER: &str = "  ";
 const COLUMN_GAP: &str = "  ";
+/// fzf's colors for the selected line in its default theme: light text on dark gray.
+/// The text color is set too, so the row stays readable in a terminal with a light background.
+const SELECTED_BACKGROUND: Color = Color::AnsiValue(236);
+const SELECTED_FOREGROUND: Color = Color::AnsiValue(254);
 const JUMP_SEPARATOR: &str = " → ";
 const TAG_SEPARATOR: &str = ", ";
 const COLUMN_TITLES: [&str; COLUMN_COUNT] = ["Host", "Name", "Destination", "Via", "Tags"];
@@ -40,7 +47,7 @@ pub fn pick(hosts: &[Host]) -> io::Result<Option<&Host>> {
         state.scroll_to_selection(visible_rows);
         let lines = table.render(&state, visible_rows);
         screen.draw(&lines, PROMPT.width() + state.query.width())?;
-        match event::read()? {
+        match read_event()? {
             // Windows reports key releases too. Act only on presses and repeats.
             Event::Key(key) if key.kind != KeyEventKind::Release => match state.handle_key(key) {
                 Outcome::Quit => return Ok(None),
@@ -50,8 +57,28 @@ pub fn pick(hosts: &[Host]) -> io::Result<Option<&Host>> {
                 }
                 Outcome::Continue | Outcome::Connect(_) => {}
             },
+            // The mouse wheel moves the selection.
+            Event::Mouse(mouse) if mouse.kind == MouseEventKind::ScrollUp => {
+                state.select_previous();
+            }
+            Event::Mouse(mouse) if mouse.kind == MouseEventKind::ScrollDown => state.select_next(),
             Event::Resize(..) => screen.refit()?,
             _ => {}
+        }
+    }
+}
+
+/// Waits for the next event, skipping mouse events other than the wheel.
+/// The terminal reports every mouse movement, and redrawing the picker for each would be wasted work.
+fn read_event() -> io::Result<Event> {
+    loop {
+        match event::read()? {
+            Event::Mouse(mouse)
+                if !matches!(
+                    mouse.kind,
+                    MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+                ) => {}
+            event => return Ok(event),
         }
     }
 }
@@ -192,19 +219,32 @@ enum Style {
 }
 
 impl Style {
-    fn apply(self, text: String) -> StyledContent<String> {
-        match self {
+    fn apply(self, text: String, is_selected: bool) -> StyledContent<String> {
+        let styled = match self {
             Style::Plain => text.stylize(),
             Style::Dim => text.dim(),
             Style::Strong => text.bold(),
             Style::Accent => text.cyan(),
             Style::Highlight => text.cyan().bold(),
             Style::Title => text.underlined(),
+        };
+        if !is_selected {
+            return styled;
         }
+        match self {
+            Style::Plain | Style::Strong => styled.with(SELECTED_FOREGROUND),
+            _ => styled,
+        }
+        .on(SELECTED_BACKGROUND)
     }
 }
 
-type Line = Vec<(char, Style)>;
+#[derive(Clone, Default)]
+struct Line {
+    characters: Vec<(char, Style)>,
+    /// The selected host's line, which has a background across the whole terminal width.
+    is_selected: bool,
+}
 
 #[derive(Clone, Copy)]
 enum Emphasis {
@@ -265,12 +305,14 @@ impl Columns {
             search_start += text.chars().count() + 1;
             segment
         });
-        self.lay_out(marker, &segments, &found.positions)
+        let mut line = self.lay_out(marker, &segments, &found.positions);
+        line.is_selected = matches!(emphasis, Emphasis::Selected);
+        line
     }
 
     /// The marker, then each shown column padded to its width.
     fn lay_out(&self, marker: &str, segments: &[Segment], matched_positions: &[u32]) -> Line {
-        let mut line = Line::new();
+        let mut line = Line::default();
         push_text(&mut line, marker, Style::Accent);
         let shown_segments = segments
             .iter()
@@ -283,8 +325,8 @@ impl Columns {
             push_segment(&mut line, segment, self.widths[column], matched_positions);
         }
         // Padding at the end of a line shows nothing, so it is removed.
-        while line.last() == Some(&(' ', Style::Plain)) {
-            line.pop();
+        while line.characters.last() == Some(&(' ', Style::Plain)) {
+            line.characters.pop();
         }
         line
     }
@@ -305,14 +347,16 @@ fn push_segment(line: &mut Line, segment: &Segment, width: usize, matched_positi
         } else {
             segment.style
         };
-        line.push((character, style));
+        line.characters.push((character, style));
     }
     let padding = width.saturating_sub(segment.text.width());
-    line.extend(std::iter::repeat_n((' ', Style::Plain), padding));
+    line.characters
+        .extend(std::iter::repeat_n((' ', Style::Plain), padding));
 }
 
 fn push_text(line: &mut Line, text: &str, style: Style) {
-    line.extend(text.chars().map(|character| (character, style)));
+    line.characters
+        .extend(text.chars().map(|character| (character, style)));
 }
 
 /// The host rows and their column widths, which do not change while the picker is open.
@@ -331,7 +375,7 @@ impl Table {
     /// Builds every line of the picker: the query, the column titles, `visible_rows` rows, then the match count.
     fn render(&self, state: &PickerState, visible_rows: usize) -> Vec<Line> {
         let mut lines = Vec::with_capacity(visible_rows + CHROME_LINES);
-        let mut query_line = Line::new();
+        let mut query_line = Line::default();
         push_text(&mut query_line, PROMPT, Style::Accent);
         push_text(&mut query_line, &state.query, Style::Plain);
         lines.push(query_line);
@@ -354,7 +398,7 @@ impl Table {
             })
             .collect();
         // Keep the height fixed while filtering, so the screen does not jump.
-        row_lines.resize(visible_rows, Line::new());
+        row_lines.resize(visible_rows, Line::default());
         lines.extend(row_lines);
 
         let count = format!(
@@ -362,7 +406,7 @@ impl Table {
             state.matches.len(),
             self.rows.len()
         );
-        let mut count_line = Line::new();
+        let mut count_line = Line::default();
         push_text(&mut count_line, &count, Style::Dim);
         lines.push(count_line);
         lines
@@ -392,14 +436,17 @@ impl InlineScreen {
             execute!(out, MoveUp(room_lines))?;
         }
         let (_, top) = cursor::position()?;
-        // Raw mode comes last: once it is on, `Drop` must run to turn it off, and that needs `Self` to exist.
+        // Raw mode is turned on just before `Self` exists: once it is on, `Drop` must run to turn it off.
         terminal::enable_raw_mode()?;
-        Ok(Self {
+        let mut screen = Self {
             out,
             top,
             height,
             wanted_height,
-        })
+        };
+        // While the picker is open, mouse events go to sss rather than the terminal, so the wheel can move the selection.
+        execute!(screen.out, EnableMouseCapture)?;
+        Ok(screen)
     }
 
     /// Finds the picker again after the terminal is resized.
@@ -435,11 +482,23 @@ impl InlineScreen {
     }
 
     /// Writes the line cut to `width` terminal cells, grouping characters with the same style.
-    fn queue_line(&mut self, line: &[(char, Style)], width: usize) -> io::Result<()> {
-        let visible = &line[..fitting_length(line, width)];
+    /// The selected line is filled to `width` with its background.
+    fn queue_line(&mut self, line: &Line, width: usize) -> io::Result<()> {
+        let visible = &line.characters[..fitting_length(&line.characters, width)];
         for run in visible.chunk_by(|(_, left_style), (_, right_style)| left_style == right_style) {
             let text: String = run.iter().map(|(character, _)| *character).collect();
-            queue!(self.out, PrintStyledContent(run[0].1.apply(text)))?;
+            queue!(
+                self.out,
+                PrintStyledContent(run[0].1.apply(text, line.is_selected))
+            )?;
+        }
+        if line.is_selected {
+            let used_width: usize = visible
+                .iter()
+                .map(|(character, _)| character.width().unwrap_or(0))
+                .sum();
+            let fill = " ".repeat(width.saturating_sub(used_width));
+            queue!(self.out, PrintStyledContent(Style::Plain.apply(fill, true)))?;
         }
         Ok(())
     }
@@ -457,9 +516,10 @@ fn fitting_length(line: &[(char, Style)], width: usize) -> usize {
 }
 
 impl Drop for InlineScreen {
-    /// Erases the picker and turns raw mode off.
+    /// Erases the picker, and gives the mouse back to the terminal and turns raw mode off.
     /// After a panic the picker is left in place instead, because the panic message has been printed over it.
     fn drop(&mut self) {
+        let _ = execute!(self.out, DisableMouseCapture);
         let _ = terminal::disable_raw_mode();
         if std::thread::panicking() {
             let below_picker = usize::from(self.top) + self.height;
@@ -494,7 +554,8 @@ mod tests {
     }
 
     fn highlighted_text(line: &Line) -> String {
-        line.iter()
+        line.characters
+            .iter()
             .filter(|(_, style)| *style == Style::Highlight)
             .map(|(character, _)| *character)
             .collect()
@@ -524,7 +585,10 @@ mod tests {
     }
 
     fn line_text(line: &Line) -> String {
-        line.iter().map(|(character, _)| *character).collect()
+        line.characters
+            .iter()
+            .map(|(character, _)| *character)
+            .collect()
     }
 
     fn sample_hosts() -> Vec<Host> {
@@ -637,7 +701,7 @@ mod tests {
 
     #[test]
     fn wide_characters_count_as_two_cells() {
-        let line: Line = "a漢b"
+        let line: Vec<(char, Style)> = "a漢b"
             .chars()
             .map(|character| (character, Style::Plain))
             .collect();
@@ -651,7 +715,7 @@ mod tests {
         let state = state_for(&hosts);
         let lines = Table::new(&hosts).render(&state, 2);
         let destination_start = |line: &Line| {
-            let text: String = line.iter().map(|(character, _)| *character).collect();
+            let text = line_text(line);
             text[..text.find("admin").unwrap()].width()
         };
         assert_eq!(destination_start(&lines[2]), destination_start(&lines[3]));
@@ -681,6 +745,16 @@ mod tests {
         database.name = Some("Production database".to_string());
         database.tags = vec!["server".to_string(), "prod".to_string()];
         vec![database, host("web", &[])]
+    }
+
+    #[test]
+    fn only_the_selected_row_is_marked_selected() {
+        let hosts = sample_hosts();
+        let mut state = state_for(&hosts);
+        state.handle_key(press(KeyCode::Down));
+        let lines = Table::new(&hosts).render(&state, 3);
+        let selected: Vec<bool> = lines.iter().map(|line| line.is_selected).collect();
+        assert_eq!(selected, [false, false, false, true, false, false]);
     }
 
     #[test]
